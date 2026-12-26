@@ -59,6 +59,9 @@ async function main() {
   ok((await req(null, '/auth/register', 'POST', { username: 'asha', password: 'password123' })).http === 409, 'usernames are unique');
   ok((await req(null, '/auth/login', 'POST', { username: 'asha', password: 'wrongpass1' })).http === 401, 'wrong password rejected');
   ok((await req(null, '/chat/groups')).http === 401, 'sign-in required');
+  ok((await req(null, '/projects/')).http === 401, 'projects route protected (401)');
+  ok((await req(null, '/billing/me')).http === 401, 'billing route protected (401)');
+  ok((await req(null, '/auth/supabase/exchange', 'POST', { accessToken: 'fake.jwt.token' })).http === 401, 'forged Supabase JWT rejected (401)');
   ok((await fetch(`http://127.0.0.1:${P(4003)}/groups`)).status === 403, 'services reject direct calls');
   ok((await req(a, '/chat/groups', 'POST', { name: 'Pod', members: ['bala'] })).http === 403, 'only friends can be added');
   await req(a, '/social/friends/request', 'POST', { username: 'bala' });

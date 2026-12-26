@@ -14,6 +14,7 @@ import {
   SimScenario,
   SocialState,
 } from '../lib/kinApi';
+import { getSupabase, initSupabase } from '../lib/supabaseClient';
 
 interface CallPeerVideo {
   id: string;
@@ -24,6 +25,7 @@ interface CallPeerVideo {
 interface KinContextValue {
   user: KinUser | null;
   loadingAuth: boolean;
+  supabaseReady: boolean;
   offlinePreview: boolean;
   toast: string | null;
   notify: (msg: string) => void;
@@ -57,6 +59,10 @@ interface KinContextValue {
   loginWithKey: (username: string, authKey: string) => Promise<void>;
   register: (username: string, password: string, email?: string) => Promise<{ authKey?: string }>;
   registerWithKey: (username: string, opts?: { backupPassword?: string; email?: string }) => Promise<{ authKey: string }>;
+  signInWithSupabase: (email: string, password: string) => Promise<void>;
+  signUpWithSupabase: (email: string, password: string, username?: string) => Promise<{ needsConfirmation: boolean }>;
+  signInWithSupabaseMagicLink: (email: string) => Promise<void>;
+  signInWithSupabaseGoogle: () => Promise<void>;
   continueWithGoogle: (email: string, username?: string) => Promise<{ authKey?: string | null }>;
   rotateAuthKey: () => Promise<string>;
   recoverAuthKey: (username: string, email: string, backupPassword: string) => Promise<string>;
@@ -79,6 +85,7 @@ const EMPTY_SOCIAL: SocialState = { friends: [], incoming: [], outgoing: [], blo
 export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<KinUser | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
+  const [supabaseReady, setSupabaseReady] = useState(false);
   const [offlinePreview, setOfflinePreview] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -217,15 +224,58 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [notify, refreshGroupModules, refreshMessages, refreshWork]);
 
-  // Initial session probe
+  const exchangeSupabaseSession = useCallback(async () => {
+    const sb = getSupabase();
+    if (!sb) return null;
+    // Verify JWT via getClaims() (per Supabase docs: never trust unverified getSession() alone)
+    const { data: claimsData } = await sb.auth.getClaims();
+    if (!claimsData?.claims?.sub) return null;
+    const { data: sessData } = await sb.auth.getSession();
+    const accessToken = sessData.session?.access_token;
+    if (!accessToken) return null;
+    const out = await api<{ user: KinUser; authKey?: string | null }>('/auth/supabase/exchange', 'POST', { accessToken });
+    setUser(out.user);
+    setOfflinePreview(false);
+    return out.user;
+  }, []);
+
+  // Initial session probe: initialize Supabase client from public config, verify Supabase claims OR server session cookie
   useEffect(() => {
     let active = true;
+    let unsubscribe: (() => void) | null = null;
     (async () => {
       try {
-        const me = await api<KinUser>('/auth/me');
-        if (!active) return;
-        setUser(me);
-        setOfflinePreview(false);
+        const pub = await api<{ supabase?: { url?: string | null; publishableKey?: string | null } }>('/billing/public/config').catch(() => null);
+        const sb = initSupabase(pub?.supabase?.url, pub?.supabase?.publishableKey);
+        if (active) setSupabaseReady(!!sb);
+
+        if (sb) {
+          const { data: sub } = sb.auth.onAuthStateChange(async event => {
+            if (!active) return;
+            if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+              await exchangeSupabaseSession().catch(() => {});
+            } else if (event === 'SIGNED_OUT') {
+              setUser(null);
+            }
+          });
+          unsubscribe = () => sub.subscription.unsubscribe();
+        }
+
+        // First try existing verified server cookie session
+        try {
+          const me = await api<KinUser>('/auth/me');
+          if (!active) return;
+          setUser(me);
+          setOfflinePreview(false);
+          return;
+        } catch {
+          // If no server cookie yet, verify Supabase Auth claims and exchange into HttpOnly session
+          if (sb) {
+            const exchanged = await exchangeSupabaseSession().catch(() => null);
+            if (exchanged && active) return;
+          }
+        }
+        if (active) setUser(null);
       } catch (err) {
         if (!active) return;
         const msg = (err as Error).message || '';
@@ -237,8 +287,11 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (active) setLoadingAuth(false);
       }
     })();
-    return () => { active = false; };
-  }, []);
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [exchangeSupabaseSession]);
 
   // WebRTC helpers
   const upsertVideo = useCallback((id: string, stream: MediaStream, muted: boolean) => {
@@ -448,6 +501,57 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { authKey: out.authKey || out.user.authKeyHint || '' };
   }, [notify]);
 
+  const signInWithSupabase = useCallback(async (email: string, password: string) => {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase Auth is not configured');
+    const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw new Error(error.message);
+    const u = await exchangeSupabaseSession();
+    if (u) notify(`Signed in via Supabase Auth as @${u.name}`);
+  }, [exchangeSupabaseSession, notify]);
+
+  const signUpWithSupabase = useCallback(async (email: string, password: string, username?: string) => {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase Auth is not configured');
+    const { data, error } = await sb.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: username ? { username: username.trim().toLowerCase(), full_name: username.trim() } : undefined,
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    if (error) throw new Error(error.message);
+    if (data.session) {
+      await exchangeSupabaseSession();
+      notify('Supabase account created & signed in!');
+      return { needsConfirmation: false };
+    }
+    notify('Check your email to confirm your Supabase account!');
+    return { needsConfirmation: true };
+  }, [exchangeSupabaseSession, notify]);
+
+  const signInWithSupabaseMagicLink = useCallback(async (email: string) => {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase Auth is not configured');
+    const { error } = await sb.auth.signInWithOtp({
+      email: email.trim(),
+      options: { emailRedirectTo: window.location.origin },
+    });
+    if (error) throw new Error(error.message);
+    notify('Magic link sent! Check your email inbox.');
+  }, [notify]);
+
+  const signInWithSupabaseGoogle = useCallback(async () => {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase Auth is not configured');
+    const { error } = await sb.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) throw new Error(error.message);
+  }, []);
+
   const continueWithGoogle = useCallback(async (email: string, username?: string) => {
     const out = await api<{ user: KinUser; authKey?: string | null }>('/auth/google', 'POST', { email, username: username || undefined });
     setUser(out.user);
@@ -479,6 +583,10 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = useCallback(async (everywhere = false) => {
     await hangupCall();
+    const sb = getSupabase();
+    if (sb) {
+      await sb.auth.signOut({ scope: everywhere ? 'global' : 'local' }).catch(() => {});
+    }
     await api(everywhere ? '/auth/logout-all' : '/auth/logout', 'POST').catch(() => {});
     setUser(null);
     setSocial(EMPTY_SOCIAL);
@@ -502,6 +610,7 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         user,
         loadingAuth,
+        supabaseReady,
         offlinePreview,
         toast,
         notify,
@@ -532,6 +641,10 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginWithKey,
         register,
         registerWithKey,
+        signInWithSupabase,
+        signUpWithSupabase,
+        signInWithSupabaseMagicLink,
+        signInWithSupabaseGoogle,
         continueWithGoogle,
         rotateAuthKey,
         recoverAuthKey,

@@ -138,10 +138,14 @@ http.createServer(async (req, res) => {
       return send(res, 200, out);
     }
 
-    // Public auth endpoints (register, login, password reset, emergency auth-key recovery, Google OAuth sign-in)
-    if (['/api/auth/register', '/api/auth/login', '/api/auth/reset/request', '/api/auth/reset/confirm', '/api/auth/recover-key'].includes(u.pathname)) {
+    // Public auth endpoints (register, login, password reset, emergency auth-key recovery, Supabase Auth JWT exchange)
+    if (['/api/auth/register', '/api/auth/login', '/api/auth/reset/request', '/api/auth/reset/confirm', '/api/auth/recover-key', '/api/auth/supabase/exchange'].includes(u.pathname)) {
       limit('auth', 'ip:' + ip, Number(process.env.AUTH_PER_MINUTE || 20));
-      const out = await call('auth', u.pathname.slice('/api/auth'.length), { method: 'POST', body: await readBody(req) });
+      const body = await readBody(req);
+      if (u.pathname === '/api/auth/supabase/exchange' && !body.accessToken && bearer) {
+        body.accessToken = bearer;
+      }
+      const out = await call('auth', u.pathname.slice('/api/auth'.length), { method: 'POST', body });
       if (out.token) res.setHeader('set-cookie', cookie(req, out.token, 7 * 86400));
       return send(res, 200, out);
     }

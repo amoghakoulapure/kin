@@ -6,7 +6,7 @@
 // - Emergency Auth Key Recovery (Email + Backup Password or time-limited Reset Code)
 // - Revocable Sessions (logout & logout-all) + Admin role support
 const crypto = require('crypto');
-const { service, store, id, fail, need } = require('../lib/common');
+const { service, store, id, fail, need, getSupabaseConfig } = require('../lib/common');
 const db = store('auth', { users: {}, sessions: {}, resets: {}, verifications: {} });
 db.data.sessions ||= {};
 db.data.resets ||= {};
@@ -92,6 +92,67 @@ const validEmail = e => {
 };
 const byName = n => Object.values(db.data.users).find(u => u.name === n);
 const byGoogleEmail = e => Object.values(db.data.users).find(u => u.googleEmail === e);
+const bySupabaseId = sid => Object.values(db.data.users).find(u => u.supabaseId === sid);
+
+// Verify a Supabase Auth JWT server-side via Supabase Auth /auth/v1/user (never trusts client claims or user_metadata for roles)
+async function verifySupabaseAccessToken(accessToken) {
+  const supa = getSupabaseConfig();
+  if (!supa || !accessToken || accessToken.split('.').length !== 3) return null;
+  try {
+    const r = await fetch(`${supa.baseUrl}/auth/v1/user`, {
+      headers: {
+        apikey: supa.apiKey,
+        authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const sbUser = await r.json().catch(() => null);
+    if (!sbUser?.id) return null;
+
+    let u = bySupabaseId(sbUser.id) || (sbUser.email ? Object.values(db.data.users).find(x => x.email === sbUser.email.toLowerCase()) : null);
+    let generatedKey = null;
+    // Security: ONLY app_metadata (never user_metadata) may convey admin claims from Supabase JWTs
+    const sbAdmin = sbUser.app_metadata?.role === 'admin' || sbUser.app_metadata?.is_admin === true;
+
+    if (!u) {
+      const rawDesired = (sbUser.user_metadata?.username || (sbUser.email ? sbUser.email.split('@')[0] : 'user'))
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_')
+        .slice(0, 16);
+      const baseName = rawDesired.length >= 3 ? rawDesired : 'kin_' + crypto.randomBytes(2).toString('hex');
+      const finalName = !reserved.includes(baseName) && !byName(baseName) ? baseName : baseName.slice(0, 14) + '_' + crypto.randomBytes(2).toString('hex');
+      generatedKey = genAuthKey();
+      const isFirst = Object.keys(db.data.users).length === 0;
+      u = {
+        id: id(),
+        supabaseId: sbUser.id,
+        name: finalName,
+        email: sbUser.email ? sbUser.email.toLowerCase() : null,
+        emailVerified: !!sbUser.email_confirmed_at,
+        googleEmail: sbUser.app_metadata?.provider === 'google' ? (sbUser.email || null) : null,
+        salt: null,
+        hash: null,
+        authKeyHash: digest(generatedKey),
+        authKeyHint: keyPrefix(generatedKey),
+        isAdmin: isFirst || sbAdmin || ADMIN_ALLOWLIST.has(finalName),
+        cohort: 'standard',
+        createdAt: Date.now(),
+      };
+      db.data.users[u.id] = u;
+      db.save();
+    } else {
+      let dirty = false;
+      if (!u.supabaseId) { u.supabaseId = sbUser.id; dirty = true; }
+      if (sbUser.email_confirmed_at && !u.emailVerified) { u.emailVerified = true; dirty = true; }
+      if (sbAdmin && !u.isAdmin) { u.isAdmin = true; dirty = true; }
+      if (dirty) db.save();
+    }
+    return { user: { ...pubUser(u), supabaseId: u.supabaseId, authProvider: 'supabase' }, internalUser: u, authKey: generatedKey };
+  } catch {
+    return null;
+  }
+}
 
 service('auth', [
   ['GET', '/available', ({ query }) => {
@@ -262,10 +323,20 @@ service('auth', [
     return { ok: true, authKey, token, user: pubUser(u) };
   }],
 
-  ['POST', '/verify', ({ body }) => {
-    const user = verifyToken(body.token);
-    if (!user) fail(401, 'Session expired or revoked');
-    return { user };
+  ['POST', '/verify', async ({ body }) => {
+    const localUser = verifyToken(body.token);
+    if (localUser) return { user: localUser };
+    // Fallback: verify Supabase Auth JWT directly against Supabase Auth server
+    const sb = await verifySupabaseAccessToken(body.token);
+    if (sb) return { user: sb.user };
+    fail(401, 'Session expired or revoked');
+  }],
+  ['POST', '/supabase/exchange', async ({ body }) => {
+    const accessToken = String(body.accessToken || '').trim();
+    const sb = await verifySupabaseAccessToken(accessToken);
+    if (!sb) fail(401, 'Invalid or expired Supabase session');
+    const token = issueSession(sb.internalUser);
+    return { token, authKey: sb.authKey, user: sb.user };
   }],
   ['POST', '/logout', ({ user }) => {
     if (user?.sid) { delete db.data.sessions[user.sid]; db.save(); }

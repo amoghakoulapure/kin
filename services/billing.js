@@ -361,6 +361,8 @@ service('billing', [
         configured: !!supa,
         synced: db.status?.supabaseSynced || false,
         url: supa ? supa.baseUrl : null,
+        // Only expose safe public publishable key to browser (NEVER expose SUPABASE_SERVICE_ROLE_KEY)
+        publishableKey: (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim() || null,
         error: db.status?.lastError || null,
       },
       catalog: Object.values(db.data.catalog)
@@ -634,6 +636,8 @@ service('billing', [
         configured: !!supa,
         synced: db.status?.supabaseSynced || false,
         url: supa ? supa.baseUrl : null,
+        // Only expose safe public publishable key to browser (NEVER expose SUPABASE_SERVICE_ROLE_KEY)
+        publishableKey: (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim() || null,
         error: db.status?.lastError || null,
       },
       catalog: Object.values(db.data.catalog),

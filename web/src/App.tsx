@@ -3,6 +3,7 @@ import { KinProvider, useKin } from './context/KinContext';
 import { useBilling } from './hooks/useBilling';
 import { useClientPortal, useInvites, useProjects } from './hooks/useProjects';
 import { NotebookAuthCover } from './components/auth/NotebookAuthCover';
+import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { ClientPortalView } from './components/client/ClientPortalView';
 import { WorkspaceShell } from './components/workspace/WorkspaceShell';
 
@@ -64,12 +65,22 @@ const KinRouter: React.FC = () => {
         </div>
       )}
 
-      {loadingAuth ? (
-        <div className="flex h-screen w-full flex-col items-center justify-center gap-3 bg-[#F7F6F2]">
-          <div className="paper-skeleton h-8 w-44 rounded-lg" />
-          <div className="font-mono text-xs text-[#6B7280]">Opening {billing.config.appName} notebook…</div>
-        </div>
-      ) : user ? (
+      <ProtectedRoute
+        isAuthenticated={!!user}
+        isLoading={loadingAuth}
+        redirectPath="/login"
+        authenticatedPath="/workspace"
+        fallback={
+          <NotebookAuthCover
+            config={billing.config}
+            onEnterClientPortal={async (id, pass, name) => {
+              await clientPortal.openPortal(id, pass, name);
+            }}
+            onOpenFolio={() => setFolioMode(true)}
+            onIssuedKey={setNewlyIssuedKey}
+          />
+        }
+      >
         <WorkspaceShell
           onOpenFolio={() => setFolioMode(true)}
           newlyIssuedKey={newlyIssuedKey}
@@ -103,16 +114,7 @@ const KinRouter: React.FC = () => {
           onRefreshBilling={billing.refreshBilling}
           onRefreshAdmin={billing.refreshAdmin}
         />
-      ) : (
-        <NotebookAuthCover
-          config={billing.config}
-          onEnterClientPortal={async (id, pass, name) => {
-            await clientPortal.openPortal(id, pass, name);
-          }}
-          onOpenFolio={() => setFolioMode(true)}
-          onIssuedKey={setNewlyIssuedKey}
-        />
-      )}
+      </ProtectedRoute>
     </>
   );
 };

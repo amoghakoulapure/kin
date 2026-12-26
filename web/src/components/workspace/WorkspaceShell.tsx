@@ -39,6 +39,7 @@ import { ProjectNotebookViews } from '../notebook/ProjectNotebookViews';
 import { BillingView } from '../billing/BillingView';
 import { AdminPanelView } from '../billing/AdminPanelView';
 import { UpgradeModal } from '../billing/UpgradeModal';
+import { ProtectedRoute } from '../auth/ProtectedRoute';
 
 type NavTab = 'notebook' | 'sprints' | 'chat' | 'agents' | 'sim' | 'billing' | 'admin' | 'people';
 
@@ -620,14 +621,22 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onSelectUpgrade={setUpgradeItem}
               />
             )}
-            {nav === 'admin' && user.isAdmin && (
-              <AdminPanelView
-                adminData={adminData}
-                onRefresh={async () => {
-                  await Promise.all([onRefreshBilling(), onRefreshAdmin()]);
-                }}
-                notify={notify}
-              />
+            {nav === 'admin' && (
+              <ProtectedRoute
+                isAuthenticated={!!user}
+                isLoading={false}
+                requireAdmin
+                isAdmin={!!user.isAdmin}
+                fallback={null}
+              >
+                <AdminPanelView
+                  adminData={adminData}
+                  onRefresh={async () => {
+                    await Promise.all([onRefreshBilling(), onRefreshAdmin()]);
+                  }}
+                  notify={notify}
+                />
+              </ProtectedRoute>
             )}
             {nav === 'people' && <PeopleAccountView onOpenChat={() => setNav('chat')} />}
           </div>
