@@ -1,30 +1,21 @@
 -- =============================================================================
--- KIN / KIM Supabase Schema
--- Paste and run once inside your Supabase SQL Editor:
---   https://supabase.com/dashboard/project/tuoltkmcatexhnfxaujo/sql/new
+-- KIN / KIM Supabase Schema (Hardened)
+-- Applied via Supabase migrations on project tuoltkmcatexhnfxaujo
 -- =============================================================================
 
--- 1. Core service state sync table used by all KIN/KIM Node 22 microservices
+-- 1. Core service state sync table (server-side service_role ONLY — never exposed to anon/authenticated)
 CREATE TABLE IF NOT EXISTS public.kin_service_state (
   service_name TEXT PRIMARY KEY,
   state JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Enable Row Level Security and allow server / publishable-key sync during setup.
--- In production, set SUPABASE_SERVICE_ROLE_KEY in .env and remove the anon policy.
 ALTER TABLE public.kin_service_state ENABLE ROW LEVEL SECURITY;
-
 DROP POLICY IF EXISTS "kin_service_state_sync" ON public.kin_service_state;
-CREATE POLICY "kin_service_state_sync"
-  ON public.kin_service_state
-  FOR ALL
-  USING (true)
-  WITH CHECK (true);
+REVOKE ALL ON TABLE public.kin_service_state FROM anon, authenticated;
+GRANT ALL ON TABLE public.kin_service_state TO service_role;
 
-GRANT SELECT, INSERT, UPDATE ON public.kin_service_state TO anon, authenticated;
-
--- 2. Optional relational tables for direct analytics / Supabase Dashboard browsing
+-- 2. Optional relational tables for server-side analytics / Dashboard browsing (service_role ONLY)
 CREATE TABLE IF NOT EXISTS public.kin_billing_orders (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
@@ -42,6 +33,10 @@ CREATE TABLE IF NOT EXISTS public.kin_billing_orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.kin_billing_orders ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.kin_billing_orders FROM anon, authenticated;
+GRANT ALL ON TABLE public.kin_billing_orders TO service_role;
+
 CREATE TABLE IF NOT EXISTS public.kin_audit_log (
   id TEXT PRIMARY KEY,
   actor TEXT NOT NULL,
@@ -51,10 +46,14 @@ CREATE TABLE IF NOT EXISTS public.kin_audit_log (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.kin_audit_log ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.kin_audit_log FROM anon, authenticated;
+GRANT ALL ON TABLE public.kin_audit_log TO service_role;
+
 CREATE INDEX IF NOT EXISTS idx_kin_billing_orders_user_created ON public.kin_billing_orders (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_kin_audit_log_created ON public.kin_audit_log (created_at DESC);
 
--- 3. Supabase Auth user profiles + trigger in non-exposed `private` schema
+-- 3. Supabase Auth user profiles + triggers in non-exposed `private` schema
 CREATE SCHEMA IF NOT EXISTS private;
 
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -70,7 +69,9 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.profiles FROM anon, authenticated;
-GRANT SELECT, UPDATE ON TABLE public.profiles TO authenticated;
+-- Column-level least privilege: users may update ONLY username, display_name, avatar_url (never cohort/id)
+GRANT SELECT ON TABLE public.profiles TO authenticated;
+GRANT UPDATE (username, display_name, avatar_url) ON TABLE public.profiles TO authenticated;
 GRANT ALL ON TABLE public.profiles TO service_role;
 
 DROP POLICY IF EXISTS "Users can view their own profile" ON public.profiles;
@@ -130,3 +131,22 @@ CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW
   EXECUTE FUNCTION private.handle_new_user();
+
+CREATE OR REPLACE FUNCTION private.touch_profile_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  new.updated_at := now();
+  RETURN new;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION private.touch_profile_updated_at() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS on_profiles_updated ON public.profiles;
+CREATE TRIGGER on_profiles_updated
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION private.touch_profile_updated_at();

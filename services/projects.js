@@ -22,6 +22,12 @@ const genClientId = () =>
   '-' +
   crypto.randomBytes(2).toString('hex').toUpperCase();
 
+function safePasscodeMatch(expected, given) {
+  const a = Buffer.from(String(expected || ''));
+  const b = Buffer.from(String(given || ''));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function memberOf(p, userId) {
   return p.members.find(m => m.id === userId) || null;
 }
@@ -151,6 +157,7 @@ service('projects', [
   ['POST', '/', ({ user, body }) => {
     const title = text(body.title, 80, 'Project title');
     const prefix = title.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3) || 'KIN';
+    const clientAccessId = genClientId();
     const p = {
       id: id(),
       title,
@@ -158,17 +165,17 @@ service('projects', [
       coverColor: String(body.coverColor || '#5267FF').slice(0, 20),
       tag: String(body.tag || 'Sprint').slice(0, 30),
       ownerId: user.id,
-      clientAccessId: genClientId(),
+      clientAccessId,
       clientPasscode: String(body.clientPasscode || '').trim().slice(0, 30) || null,
       buildStatus: 'Active Sprint · In Progress',
-      meetingRoomUrl: null,
+      meetingRoomUrl: `kin-room://${clientAccessId.toLowerCase()}`,
       members: [{ id: user.id, name: user.name, role: 'Project Manager', joinedAt: Date.now() }],
       tasks: seedStarterTasks(prefix, user.name),
       updates: [
         {
           id: id(),
           author: user.name,
-          text: `Created ${title} notebook. Share ${genClientId().slice(0, 0)}Client Access ID with stakeholders for live progress.`,
+          text: `Created ${title} notebook. Share Client Access ID ${clientAccessId} with stakeholders for live progress.`,
           internalOnly: false,
           at: Date.now(),
         },
@@ -177,7 +184,6 @@ service('projects', [
       taskSeq: 105,
       createdAt: Date.now(),
     };
-    p.meetingRoomUrl = `kin-room://${p.clientAccessId.toLowerCase()}`;
     db.data.projects[p.id] = p;
     db.save();
     return p;
@@ -352,7 +358,7 @@ service('projects', [
     const p = Object.values(db.data.projects).find(x => x.clientAccessId === code);
     if (!p) fail(404, 'Client Project ID not found');
     const givenPass = String(query.get('passcode') || '').trim();
-    if (p.clientPasscode && p.clientPasscode !== givenPass) {
+    if (p.clientPasscode && !safePasscodeMatch(p.clientPasscode, givenPass)) {
       fail(403, 'Client passcode required or incorrect');
     }
     return clientView(p);
@@ -362,7 +368,7 @@ service('projects', [
     const code = String(params.accessId || '').trim().toUpperCase();
     const p = Object.values(db.data.projects).find(x => x.clientAccessId === code);
     if (!p) fail(404, 'Client Project ID not found');
-    if (p.clientPasscode && p.clientPasscode !== String(body.passcode || '').trim()) {
+    if (p.clientPasscode && !safePasscodeMatch(p.clientPasscode, String(body.passcode || '').trim())) {
       fail(403, 'Client passcode required or incorrect');
     }
     const item = {

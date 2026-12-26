@@ -6,7 +6,7 @@
 // - Emergency Auth Key Recovery (Email + Backup Password or time-limited Reset Code)
 // - Revocable Sessions (logout & logout-all) + Admin role support
 const crypto = require('crypto');
-const { service, store, id, fail, need, getSupabaseConfig } = require('../lib/common');
+const { service, store, id, fail, need, getSupabaseAuthConfig } = require('../lib/common');
 const db = store('auth', { users: {}, sessions: {}, resets: {}, verifications: {} });
 db.data.sessions ||= {};
 db.data.resets ||= {};
@@ -96,7 +96,7 @@ const bySupabaseId = sid => Object.values(db.data.users).find(u => u.supabaseId 
 
 // Verify a Supabase Auth JWT server-side via Supabase Auth /auth/v1/user (never trusts client claims or user_metadata for roles)
 async function verifySupabaseAccessToken(accessToken) {
-  const supa = getSupabaseConfig();
+  const supa = getSupabaseAuthConfig();
   if (!supa || !accessToken || accessToken.split('.').length !== 3) return null;
   try {
     const r = await fetch(`${supa.baseUrl}/auth/v1/user`, {
@@ -110,7 +110,12 @@ async function verifySupabaseAccessToken(accessToken) {
     const sbUser = await r.json().catch(() => null);
     if (!sbUser?.id) return null;
 
-    let u = bySupabaseId(sbUser.id) || (sbUser.email ? Object.values(db.data.users).find(x => x.email === sbUser.email.toLowerCase()) : null);
+    // Security: only auto-link by email when BOTH Supabase email AND existing local user email are verified
+    const verifiedEmailMatch =
+      sbUser.email && sbUser.email_confirmed_at
+        ? Object.values(db.data.users).find(x => x.email === sbUser.email.toLowerCase() && x.emailVerified === true)
+        : null;
+    let u = bySupabaseId(sbUser.id) || verifiedEmailMatch;
     let generatedKey = null;
     // Security: ONLY app_metadata (never user_metadata) may convey admin claims from Supabase JWTs
     const sbAdmin = sbUser.app_metadata?.role === 'admin' || sbUser.app_metadata?.is_admin === true;
@@ -223,13 +228,15 @@ service('auth', [
     return { token, user: pubUser(u) };
   }],
 
-  // Google OAuth Sign-In / Account Link (verifies Google ID token when GOOGLE_CLIENT_ID is configured; supports clean sandbox OAuth flow locally)
+  // Google OAuth Sign-In / Account Link: strictly requires verified Google ID token when GOOGLE_CLIENT_ID is set or in production
   ['POST', '/google', async ({ user, body }) => {
     const googleEmail = validEmail(body.email);
     if (!googleEmail) fail(400, 'Provide a valid Google account email');
-    if (process.env.GOOGLE_CLIENT_ID && body.idToken) {
+    const allowDevBypass = process.env.ALLOW_DEV_GOOGLE_OAUTH === '1' && process.env.NODE_ENV !== 'production';
+    if (process.env.GOOGLE_CLIENT_ID || !allowDevBypass) {
+      if (!body.idToken) fail(401, 'Verified Google ID token is required (use Supabase Google OAuth)');
       const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.idToken)}`).then(r => r.json()).catch(() => null);
-      if (!info || info.aud !== process.env.GOOGLE_CLIENT_ID || info.email?.toLowerCase() !== googleEmail) {
+      if (!info || info.aud !== process.env.GOOGLE_CLIENT_ID || info.email?.toLowerCase() !== googleEmail || info.email_verified !== 'true') {
         fail(401, 'Google token verification failed');
       }
     }
@@ -302,14 +309,14 @@ service('auth', [
     return { ok: true, user: pubUser(u) };
   }],
 
-  // Emergency Recovery ("Lost / Missing Auth Key?"): verify Email + Backup Password -> rotate Auth Key
+  // Emergency Recovery ("Lost / Missing Auth Key?"): require matching Email + Backup Password -> rotate Auth Key
   ['POST', '/recover-key', ({ body }) => {
     const name = validUsername(body.username);
     const email = validEmail(body.email);
     const pw = String(body.backupPassword || '');
     const u = byName(name);
     if (!u || !u.hash || !u.salt) fail(401, 'Recovery not available for this account');
-    if (email && u.email && u.email !== email) fail(401, 'Email does not match recovery record');
+    if (!email || !u.email || u.email !== email) fail(401, 'Recovery email is required and must match');
     const candidate = Buffer.from(hash(pw, u.salt));
     const expected = Buffer.from(u.hash);
     if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {

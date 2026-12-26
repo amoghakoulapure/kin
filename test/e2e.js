@@ -62,6 +62,8 @@ async function main() {
   ok((await req(null, '/projects/')).http === 401, 'projects route protected (401)');
   ok((await req(null, '/billing/me')).http === 401, 'billing route protected (401)');
   ok((await req(null, '/auth/supabase/exchange', 'POST', { accessToken: 'fake.jwt.token' })).http === 401, 'forged Supabase JWT rejected (401)');
+  ok((await req(null, '/auth/google', 'POST', { email: 'victim@gmail.com' })).http === 401, 'unverified Google OAuth without idToken rejected (401)');
+  ok((await fetch(base + '/auth/login')).status === 401, 'GET /api/auth/login refused (strict POST)');
   ok((await fetch(`http://127.0.0.1:${P(4003)}/groups`)).status === 403, 'services reject direct calls');
   ok((await req(a, '/chat/groups', 'POST', { name: 'Pod', members: ['bala'] })).http === 403, 'only friends can be added');
   await req(a, '/social/friends/request', 'POST', { username: 'bala' });
@@ -101,6 +103,8 @@ async function main() {
   ok((await say(a, '@Butler channel announcements')).text.includes('Created channel #announcements'), 'Butler creates channel for Admin');
   ok((await say(b, '@Pilot status')).text.includes('🔒 Pilot strictly obeys the workspace owner'), 'Pilot refuses non-owner commands');
   ok((await say(a, '@Pilot status')).text.includes('local_db: ok'), 'Pilot runs local owner workflow');
+  ok((await say(a, '@Pilot calc (10 + 5) * 2')).text.includes('= 30'), 'Pilot safe arithmetic parser evaluates expressions without eval');
+  ok((await say(a, '@Pilot calc 10 / 0')).text.includes('Division by zero'), 'Pilot calc handles division by zero cleanly');
   // Channel persona binding test: bind #announcements -> rollcall, then type "here" without @name or !prefix
   const gRefreshed = (await req(a, '/chat/groups')).groups.find(x => x.id === g.id);
   const annCh = gRefreshed.channels.find(c => c.name === 'announcements');
@@ -114,6 +118,8 @@ async function main() {
   ok((await req(a, `/agents/group/${g.id}`, 'POST', { name: 'arch', catalogKey: 'agent_architect' })).http === 402, 'paid agent gated server-side (402)');
   const couponPrev = await req(a, '/billing/coupons/validate', 'POST', { code: 'FREE100', itemKey: 'agent_architect' });
   ok(couponPrev.valid && couponPrev.finalAmount === 0 && couponPrev.bypassRazorpay, '100%-off coupon calculated server-side');
+  const flatUsd = await req(a, '/billing/coupons/validate', 'POST', { code: 'FLAT100', itemKey: 'agent_architect', currency: 'USD' });
+  ok(flatUsd.valid && flatUsd.finalAmount > 0 && flatUsd.discountAmount < flatUsd.baseAmount, 'flat INR coupon converts cleanly in USD (no $100 over-discount)');
   const freeCheckout = await req(a, '/billing/checkout/order', 'POST', { itemKey: 'agent_architect', couponCode: 'FREE100' });
   ok(freeCheckout.unlockedImmediately && freeCheckout.order.finalAmount === 0, '100%-off coupon bypasses Razorpay cleanly');
   ok((await req(a, `/agents/group/${g.id}`, 'POST', { name: 'arch', catalogKey: 'agent_architect' })).http === 200, 'paid agent unlocked after ₹0 coupon');
@@ -144,16 +150,18 @@ async function main() {
   ok((await req(a, '/billing/admin/audit')).auditLog.length >= 2, 'admin overrides recorded in audit log');
 
   // === COLLABORATIVE PROJECTS, INVITES, GRANULAR ROLES & CLIENT PORTAL ===
-  const proj = await req(a, '/projects/', 'POST', { title: 'Spring Launch', description: 'Q2 milestone notebook' });
-  ok(proj.clientAccessId?.startsWith('PRJ-'), 'project notebook created with Client Access ID');
+  const proj = await req(a, '/projects/', 'POST', { title: 'Spring Launch', description: 'Q2 milestone notebook', clientPasscode: 'secret42' });
+  ok(proj.clientAccessId?.startsWith('PRJ-') && proj.updates[0].text.includes(proj.clientAccessId), 'project notebook created with Client Access ID in sticky note');
+  ok((await req(null, `/projects/client/${proj.clientAccessId}`)).http === 403, 'passcode-protected Client Portal blocks missing passcode');
+  ok((await req(null, `/projects/client/${proj.clientAccessId}?passcode=wrong`)).http === 403, 'passcode-protected Client Portal blocks wrong passcode');
   const inv = await req(a, `/projects/${proj.id}/invites`, 'POST', { username: 'bala', role: 'Frontend Dev' });
   ok(inv.id, 'manager invited collaborator by unique username');
   const inbox = await req(b, '/projects/invites/inbox');
   ok(inbox.incoming.length === 1 && inbox.incoming[0].role === 'Frontend Dev', 'collaborator sees invite in Requests Inbox');
   await req(b, `/projects/invites/${inv.id}/respond`, 'POST', { accept: true });
-  const portal = await req(null, `/projects/client/${proj.clientAccessId}`);
-  ok(portal.title === 'Spring Launch' && !portal.tasks.some(t => t.tags?.includes('Internal')), 'Client Portal works without Auth Key and hides internal tasks');
-  const clientReq = await req(null, `/projects/client/${proj.clientAccessId}/requests`, 'POST', { title: 'Add dark print export', description: 'Needed for board meeting', kind: 'Feature', priority: 'High', clientName: 'Priya' });
+  const portal = await req(null, `/projects/client/${proj.clientAccessId}?passcode=secret42`);
+  ok(portal.title === 'Spring Launch' && !portal.tasks.some(t => t.tags?.includes('Internal')), 'Client Portal works with valid passcode and hides internal tasks');
+  const clientReq = await req(null, `/projects/client/${proj.clientAccessId}/requests`, 'POST', { title: 'Add dark print export', description: 'Needed for board meeting', kind: 'Feature', priority: 'High', clientName: 'Priya', passcode: 'secret42' });
   ok(clientReq.request.status === 'Under Review', 'client submitted feature request');
   ok((await req(b, `/projects/${proj.id}/requests/${clientReq.request.id}`, 'PATCH', { status: 'Planned' })).http === 403, 'role permission: Frontend Dev cannot approve client requests');
   ok((await req(a, `/projects/${proj.id}/requests/${clientReq.request.id}`, 'PATCH', { status: 'Planned', teamReply: 'Scheduled for next sprint' })).request.status === 'Planned', 'Project Manager updates client request status');
@@ -202,6 +210,7 @@ async function main() {
   ok(!(await req(a, `/chat/groups/${g.id}/kick`, 'POST', { userId: balaId })).members.includes(balaId), 'owner can kick member from group');
   await req(a, '/social/block', 'POST', { username: 'chen' });
   ok((await req(c, '/social/friends/request', 'POST', { username: 'asha' })).http === 403, 'blocked user cannot send friend request');
+  ok((await req(null, '/auth/recover-key', 'POST', { username: 'asha', email: '', backupPassword: 'password123' })).http === 401, 'emergency Auth Key recovery requires matching email');
   const recovered = await req(null, '/auth/recover-key', 'POST', { username: 'asha', email: 'asha@kin.local', backupPassword: 'password123' });
   ok(recovered.ok && recovered.authKey?.startsWith('kin_key_') && recovered.authKey !== regA.authKey, 'emergency Auth Key recovery rotates key');
   ok((await req(a, '/auth/me')).http === 401, 'old token revoked after Auth Key recovery');

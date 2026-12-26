@@ -1,7 +1,7 @@
 'use strict';
 // Monetization, Razorpay Payments, Coupon Engine, Entitlements & Admin Customization Service (Port 4010)
 const crypto = require('crypto');
-const { service, store, id, fail, call, text, getSupabaseConfig } = require('../lib/common');
+const { service, store, id, fail, call, text, getSupabaseConfig, getSupabaseAuthConfig } = require('../lib/common');
 
 const DEFAULT_CATALOG = {
   pro_suite: {
@@ -220,7 +220,7 @@ function convertPrice(priceInr, currency) {
   return cur === 'INR' ? Math.round(raw) : Math.max(1, Math.round(raw * 100) / 100);
 }
 
-function validateCoupon(codeRaw, itemKey, userId, baseAmount) {
+function validateCoupon(codeRaw, itemKey, userId, baseAmount, currency = 'INR') {
   if (!codeRaw) return null;
   const code = String(codeRaw).trim().toUpperCase();
   const c = Object.hasOwn(db.data.coupons, code) ? db.data.coupons[code] : null;
@@ -236,7 +236,7 @@ function validateCoupon(codeRaw, itemKey, userId, baseAmount) {
   let discount = 0;
   if (c.type === 'free100' || c.type === 'trial') discount = baseAmount;
   else if (c.type === 'percent') discount = Math.round((baseAmount * Math.min(100, Math.max(0, c.value))) / 100 * 100) / 100;
-  else if (c.type === 'flat') discount = Math.min(baseAmount, Math.max(0, c.value));
+  else if (c.type === 'flat') discount = Math.min(baseAmount, convertPrice(Math.max(0, c.value), currency));
 
   const finalAmount = Math.max(0, Math.round((baseAmount - discount) * 100) / 100);
   return {
@@ -351,16 +351,18 @@ service('billing', [
   // Public branding/catalog config (used on landing & paywalls without requiring auth)
   ['GET', '/public/config', () => {
     const cur = db.data.config.currency || 'INR';
-    const supa = getSupabaseConfig();
+    const supaAuth = getSupabaseAuthConfig();
+    const supaDb = getSupabaseConfig();
     return {
       config: db.data.config,
       currencySymbol: CURRENCY_SYMBOLS[cur] || '₹',
       razorpayKeyId: RZP_IS_LIVE ? RZP_KEY_ID : 'rzp_trial_sandbox',
       razorpayMode: RZP_IS_LIVE ? 'live' : 'sandbox',
       supabase: {
-        configured: !!supa,
+        configured: !!supaAuth,
+        dbSyncEnabled: !!supaDb,
         synced: db.status?.supabaseSynced || false,
-        url: supa ? supa.baseUrl : null,
+        url: supaAuth ? supaAuth.baseUrl : null,
         // Only expose safe public publishable key to browser (NEVER expose SUPABASE_SERVICE_ROLE_KEY)
         publishableKey: (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim() || null,
         error: db.status?.lastError || null,
@@ -412,7 +414,7 @@ service('billing', [
     if (!item || !item.active) fail(404, 'Catalog item not found');
     const cur = CURRENCY_RATES[body.currency] ? body.currency : (db.data.config.currency || 'INR');
     const baseAmount = convertPrice(item.priceInr, cur);
-    const res = validateCoupon(body.code, itemKey, user.id, baseAmount);
+    const res = validateCoupon(body.code, itemKey, user.id, baseAmount, cur);
     return {
       valid: true,
       code: res.code,
@@ -436,7 +438,7 @@ service('billing', [
 
     let couponRes = null;
     if (body.couponCode && String(body.couponCode).trim()) {
-      couponRes = validateCoupon(body.couponCode, itemKey, user.id, baseAmount);
+      couponRes = validateCoupon(body.couponCode, itemKey, user.id, baseAmount, cur);
     }
 
     const discountAmount = couponRes ? couponRes.discountAmount : 0;
@@ -515,7 +517,7 @@ service('billing', [
       unlockedImmediately: false,
       order,
       razorpay: {
-        keyId: RZP_KEY_ID || 'rzp_test_local_sandbox',
+        keyId: RZP_IS_LIVE ? RZP_KEY_ID : 'rzp_trial_sandbox',
         orderId: rzpOrder.id,
         amount: amountMinor,
         currency: cur,
@@ -628,17 +630,17 @@ service('billing', [
   ['GET', '/admin/overview', async ({ user }) => {
     requireAdmin(user);
     const { users } = await call('auth', '/search?q=').catch(() => ({ users: [] }));
-    const supa = getSupabaseConfig();
+    const supaAuth = getSupabaseAuthConfig();
+    const supaDb = getSupabaseConfig();
     return {
       config: db.data.config,
       razorpayMode: RZP_IS_LIVE ? 'live' : 'trial',
       supabase: {
-        configured: !!supa,
+        configured: !!supaAuth,
+        dbSyncEnabled: !!supaDb,
         synced: db.status?.supabaseSynced || false,
-        url: supa ? supa.baseUrl : null,
-        // Only expose safe public publishable key to browser (NEVER expose SUPABASE_SERVICE_ROLE_KEY)
-        publishableKey: (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim() || null,
-        error: db.status?.lastError || null,
+        url: supaAuth ? supaAuth.baseUrl : null,
+        error: db.status?.lastError || (!supaDb && supaAuth ? 'Auth active; add SUPABASE_SERVICE_ROLE_KEY in .env for server DB sync' : null),
       },
       catalog: Object.values(db.data.catalog),
       coupons: Object.values(db.data.coupons),

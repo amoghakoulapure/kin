@@ -450,6 +450,46 @@ async function handleButler({ st, group, user, body, channelId, callService }) {
   return 'Butler commands: `poll Q | A | B` · `standup` · `welcome @user` · `announce <msg>` · `channel <name>` · `role @user <moderator|member>`';
 }
 
+function evalArithmetic(expr) {
+  const tokens = String(expr).match(/\d+(?:\.\d+)?|[+\-*/()]/g) || [];
+  let pos = 0;
+  const parseExpr = () => {
+    let left = parseTerm();
+    while (tokens[pos] === '+' || tokens[pos] === '-') {
+      const op = tokens[pos++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+  const parseTerm = () => {
+    let left = parseFactor();
+    while (tokens[pos] === '*' || tokens[pos] === '/') {
+      const op = tokens[pos++];
+      const right = parseFactor();
+      if (op === '/' && right === 0) throw new Error('Division by zero');
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  };
+  const parseFactor = () => {
+    if (tokens[pos] === '-') { pos++; return -parseFactor(); }
+    if (tokens[pos] === '+') { pos++; return parseFactor(); }
+    if (tokens[pos] === '(') {
+      pos++;
+      const v = parseExpr();
+      if (tokens[pos++] !== ')') throw new Error('Unmatched parenthesis');
+      return v;
+    }
+    const num = Number(tokens[pos++]);
+    if (!Number.isFinite(num)) throw new Error('Invalid number');
+    return num;
+  };
+  const res = parseExpr();
+  if (pos !== tokens.length || !Number.isFinite(res)) throw new Error('Invalid expression');
+  return Math.round(res * 1e8) / 1e8;
+}
+
 async function handlePilot({ st, group, user, body, callService }) {
   // Strictly obey workspace/group OWNER_ID only
   if (group.owner !== user.id) {
@@ -490,11 +530,10 @@ async function handlePilot({ st, group, user, body, callService }) {
     output = st.pilotNotes.length ? st.pilotNotes.map(n => `#${n.id} ${n.text}`).join('\n') : 'No pilot notes yet.';
   } else if ((m = cmd.match(/^calc\s+([0-9+\-*/().\s]+)$/i))) {
     try {
-      // Safe strict arithmetic evaluator (digits and +-*/(). only)
-      const val = Function(`"use strict"; return (${m[1]});`)();
+      const val = evalArithmetic(m[1]);
       output = `${m[1].trim()} = ${val}`;
-    } catch {
-      output = 'Invalid arithmetic expression.';
+    } catch (err) {
+      output = `Calc error: ${err.message}`;
     }
   } else {
     output = `Executed local workflow "${cmd.slice(0, 60)}"\nResult: OK (zero external APIs used)`;
