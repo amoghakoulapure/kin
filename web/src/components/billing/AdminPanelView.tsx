@@ -359,15 +359,55 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ adminData, onRef
 
       {/* 4. GLOBAL BRANDING & PAYWALL CUSTOMIZATION */}
       {tab === 'config' && (
-        <form
-          className="notebook-sheet p-5 space-y-3 max-w-2xl"
-          onSubmit={async e => {
-            e.preventDefault();
-            await api('/billing/admin/config', 'PATCH', cfgForm);
-            await onRefresh();
-            notify('Global app branding & paywall config updated live!');
-          }}
-        >
+        <div className="space-y-4 max-w-2xl">
+          {/* Live Infrastructure Status: Supabase & Razorpay Trial Mode */}
+          <div className="notebook-sheet p-4 space-y-2 text-xs">
+            <div className="font-mono text-[11px] font-semibold uppercase text-[#5267FF]">
+              Database &amp; Payment Environment Status
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F7F6F2] px-3 py-2">
+              <span>
+                <strong>Supabase:</strong>{' '}
+                {adminData.supabase?.configured ? adminData.supabase.url : 'Not configured (using local JSON)'}
+              </span>
+              <span
+                className={`kin-badge ${
+                  adminData.supabase?.synced
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : adminData.supabase?.configured
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {adminData.supabase?.synced
+                  ? '● Synced'
+                  : adminData.supabase?.configured
+                    ? 'Run supabase/schema.sql'
+                    : 'Local Only'}
+              </span>
+            </div>
+            {adminData.supabase?.error && (
+              <div className="font-mono text-[10.5px] text-amber-800">{adminData.supabase.error}</div>
+            )}
+            <div className="flex items-center justify-between rounded-lg bg-[#F7F6F2] px-3 py-2">
+              <span>
+                <strong>Razorpay Checkout:</strong> {adminData.razorpayMode === 'live' ? 'Live Keys Active' : 'Trial / Sandbox Mode'}
+              </span>
+              <span className="kin-badge bg-[#5267FF]/10 text-[#5267FF]">
+                {adminData.razorpayMode === 'live' ? 'LIVE' : 'TRIAL'}
+              </span>
+            </div>
+          </div>
+
+          <form
+            className="notebook-sheet p-5 space-y-3"
+            onSubmit={async e => {
+              e.preventDefault();
+              await api('/billing/admin/config', 'PATCH', cfgForm);
+              await onRefresh();
+              notify('Global app branding & paywall config updated live!');
+            }}
+          >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium">App Name (e.g. KIN or KIM)</label>
@@ -402,6 +442,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ adminData, onRef
             <Save className="h-4 w-4" /> Save Live Config (No Redeploy)
           </button>
         </form>
+        </div>
       )}
 
       {/* 5. AUDIT LOG */}

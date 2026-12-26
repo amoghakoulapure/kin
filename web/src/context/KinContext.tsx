@@ -434,16 +434,18 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [notify]);
 
   const registerWithKey = useCallback(async (username: string, opts?: { backupPassword?: string; email?: string }) => {
-    const out = await api<{ user: KinUser; authKey: string }>('/auth/register', 'POST', {
-      username,
+    const bp = opts?.backupPassword?.trim() || undefined;
+    const out = await api<{ user: KinUser; authKey?: string }>('/auth/register', 'POST', {
+      username: username.trim().toLowerCase(),
       authKeyOnly: true,
-      backupPassword: opts?.backupPassword || undefined,
-      email: opts?.email || undefined,
+      password: bp,
+      backupPassword: bp,
+      email: opts?.email?.trim() || undefined,
     });
     setUser(out.user);
     setOfflinePreview(false);
     notify(`Claimed @${out.user.name} — save your Auth Key!`);
-    return { authKey: out.authKey };
+    return { authKey: out.authKey || out.user.authKeyHint || '' };
   }, [notify]);
 
   const continueWithGoogle = useCallback(async (email: string, username?: string) => {

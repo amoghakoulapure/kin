@@ -1,7 +1,7 @@
 'use strict';
 // Monetization, Razorpay Payments, Coupon Engine, Entitlements & Admin Customization Service (Port 4010)
 const crypto = require('crypto');
-const { service, store, id, fail, call, text } = require('../lib/common');
+const { service, store, id, fail, call, text, getSupabaseConfig } = require('../lib/common');
 
 const DEFAULT_CATALOG = {
   pro_suite: {
@@ -191,8 +191,10 @@ db.data.orders ||= {};
 db.data.processedEvents ||= {};
 db.data.auditLog ||= [];
 
+const RZP_MODE_ENV = (process.env.RAZORPAY_MODE || '').toLowerCase();
 const RZP_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
 const RZP_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
+const RZP_IS_LIVE = RZP_MODE_ENV !== 'trial' && !!RZP_KEY_ID && !!RZP_KEY_SECRET;
 const RZP_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'kin_dev_webhook_secret_12345';
 
 function audit(actor, action, target, details = {}) {
@@ -323,10 +325,10 @@ function checkAccess(userId, userName, cohort, itemKey) {
 }
 
 async function createRazorpayOrderApi(amountMinor, currency, receiptId, notes) {
-  if (!RZP_KEY_ID || !RZP_KEY_SECRET) {
-    // Clean test/sandbox mode when live Razorpay keys are not set
+  if (!RZP_IS_LIVE) {
+    // Trial / Sandbox Razorpay mode until live keys are enabled
     return {
-      id: 'order_rzp_test_' + crypto.randomBytes(6).toString('hex'),
+      id: 'order_rzp_trial_' + crypto.randomBytes(6).toString('hex'),
       amount: amountMinor,
       currency,
       receipt: receiptId,
@@ -349,11 +351,18 @@ service('billing', [
   // Public branding/catalog config (used on landing & paywalls without requiring auth)
   ['GET', '/public/config', () => {
     const cur = db.data.config.currency || 'INR';
+    const supa = getSupabaseConfig();
     return {
       config: db.data.config,
       currencySymbol: CURRENCY_SYMBOLS[cur] || '₹',
-      razorpayKeyId: RZP_KEY_ID || 'rzp_test_local_sandbox',
-      razorpayMode: RZP_KEY_ID && RZP_KEY_SECRET ? 'live' : 'sandbox',
+      razorpayKeyId: RZP_IS_LIVE ? RZP_KEY_ID : 'rzp_trial_sandbox',
+      razorpayMode: RZP_IS_LIVE ? 'live' : 'sandbox',
+      supabase: {
+        configured: !!supa,
+        synced: db.status?.supabaseSynced || false,
+        url: supa ? supa.baseUrl : null,
+        error: db.status?.lastError || null,
+      },
       catalog: Object.values(db.data.catalog)
         .filter(c => c.visible && c.active)
         .map(c => ({ ...c, displayPrice: convertPrice(c.priceInr, cur), currency: cur })),
@@ -385,8 +394,8 @@ service('billing', [
     return {
       config: db.data.config,
       currencySymbol: CURRENCY_SYMBOLS[cur] || '₹',
-      razorpayKeyId: RZP_KEY_ID || 'rzp_test_local_sandbox',
-      razorpayMode: RZP_KEY_ID && RZP_KEY_SECRET ? 'live' : 'sandbox',
+      razorpayKeyId: RZP_IS_LIVE ? RZP_KEY_ID : 'rzp_trial_sandbox',
+      razorpayMode: RZP_IS_LIVE ? 'live' : 'sandbox',
       entitlements: ents,
       allUnlocked,
       catalog,
@@ -527,7 +536,7 @@ service('billing', [
     const rzpPaymentId = String(body.razorpay_payment_id || 'pay_test_' + id());
     const givenSig = String(body.razorpay_signature || '');
 
-    if (RZP_KEY_SECRET) {
+    if (RZP_IS_LIVE) {
       const expected = crypto.createHmac('sha256', RZP_KEY_SECRET).update(`${rzpOrderId}|${rzpPaymentId}`).digest('hex');
       if (givenSig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(givenSig), Buffer.from(expected))) {
         fail(400, 'Invalid Razorpay payment signature');
@@ -617,8 +626,16 @@ service('billing', [
   ['GET', '/admin/overview', async ({ user }) => {
     requireAdmin(user);
     const { users } = await call('auth', '/search?q=').catch(() => ({ users: [] }));
+    const supa = getSupabaseConfig();
     return {
       config: db.data.config,
+      razorpayMode: RZP_IS_LIVE ? 'live' : 'trial',
+      supabase: {
+        configured: !!supa,
+        synced: db.status?.supabaseSynced || false,
+        url: supa ? supa.baseUrl : null,
+        error: db.status?.lastError || null,
+      },
       catalog: Object.values(db.data.catalog),
       coupons: Object.values(db.data.coupons),
       grants: Object.values(db.data.grants).sort((a, b) => b.at - a.at),

@@ -21,6 +21,8 @@ const DEFAULT_CONFIG: BillingConfig = {
 
 export interface AdminOverview {
   config: BillingConfig;
+  razorpayMode?: 'live' | 'trial';
+  supabase?: { configured: boolean; synced: boolean; url: string | null; error: string | null };
   catalog: CatalogItem[];
   coupons: CouponItem[];
   grants: AdminGrant[];
