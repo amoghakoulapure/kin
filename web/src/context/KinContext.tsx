@@ -54,7 +54,13 @@ interface KinContextValue {
   selectGroup: (gid: string) => void;
   selectChannel: (cid: string) => void;
   login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string, email?: string) => Promise<void>;
+  loginWithKey: (username: string, authKey: string) => Promise<void>;
+  register: (username: string, password: string, email?: string) => Promise<{ authKey?: string }>;
+  registerWithKey: (username: string, opts?: { backupPassword?: string; email?: string }) => Promise<{ authKey: string }>;
+  continueWithGoogle: (email: string, username?: string) => Promise<{ authKey?: string | null }>;
+  rotateAuthKey: () => Promise<string>;
+  recoverAuthKey: (username: string, email: string, backupPassword: string) => Promise<string>;
+  setBackupPassword: (email: string, password?: string) => Promise<void>;
   logout: (everywhere?: boolean) => Promise<void>;
   refreshAll: () => Promise<void>;
   refreshMessages: (cid?: string) => Promise<void>;
@@ -409,14 +415,64 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const out = await api<{ user: KinUser }>('/auth/login', 'POST', { username, password });
     setUser(out.user);
     setOfflinePreview(false);
-    notify(`Welcome back, ${out.user.name}`);
+    notify(`Welcome back, @${out.user.name}`);
+  }, [notify]);
+
+  const loginWithKey = useCallback(async (username: string, authKey: string) => {
+    const out = await api<{ user: KinUser }>('/auth/login', 'POST', { username, authKey });
+    setUser(out.user);
+    setOfflinePreview(false);
+    notify(`Notebook unlocked for @${out.user.name}`);
   }, [notify]);
 
   const register = useCallback(async (username: string, password: string, email?: string) => {
-    const out = await api<{ user: KinUser }>('/auth/register', 'POST', { username, password, email: email || undefined });
+    const out = await api<{ user: KinUser; authKey?: string }>('/auth/register', 'POST', { username, password, email: email || undefined });
     setUser(out.user);
     setOfflinePreview(false);
-    notify(`Account created for ${out.user.name}`);
+    notify(`Account created for @${out.user.name}`);
+    return { authKey: out.authKey };
+  }, [notify]);
+
+  const registerWithKey = useCallback(async (username: string, opts?: { backupPassword?: string; email?: string }) => {
+    const out = await api<{ user: KinUser; authKey: string }>('/auth/register', 'POST', {
+      username,
+      authKeyOnly: true,
+      backupPassword: opts?.backupPassword || undefined,
+      email: opts?.email || undefined,
+    });
+    setUser(out.user);
+    setOfflinePreview(false);
+    notify(`Claimed @${out.user.name} — save your Auth Key!`);
+    return { authKey: out.authKey };
+  }, [notify]);
+
+  const continueWithGoogle = useCallback(async (email: string, username?: string) => {
+    const out = await api<{ user: KinUser; authKey?: string | null }>('/auth/google', 'POST', { email, username: username || undefined });
+    setUser(out.user);
+    setOfflinePreview(false);
+    notify(`Connected Google account (${email})`);
+    return { authKey: out.authKey };
+  }, [notify]);
+
+  const rotateAuthKey = useCallback(async () => {
+    const out = await api<{ authKey: string; user: KinUser }>('/auth/key/rotate', 'POST');
+    setUser(out.user);
+    notify('New Auth Key generated — copy and store it safely');
+    return out.authKey;
+  }, [notify]);
+
+  const recoverAuthKey = useCallback(async (username: string, email: string, backupPassword: string) => {
+    const out = await api<{ authKey: string; user: KinUser }>('/auth/recover-key', 'POST', { username, email, backupPassword });
+    setUser(out.user);
+    setOfflinePreview(false);
+    notify('Auth Key rotated & old sessions revoked');
+    return out.authKey;
+  }, [notify]);
+
+  const setBackupPassword = useCallback(async (email: string, password?: string) => {
+    const out = await api<{ user: KinUser }>('/auth/backup-password', 'POST', { email: email || undefined, password: password || undefined });
+    setUser(out.user);
+    notify('Recovery settings updated');
   }, [notify]);
 
   const logout = useCallback(async (everywhere = false) => {
@@ -471,7 +527,13 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         selectGroup,
         selectChannel,
         login,
+        loginWithKey,
         register,
+        registerWithKey,
+        continueWithGoogle,
+        rotateAuthKey,
+        recoverAuthKey,
+        setBackupPassword,
         logout,
         refreshAll,
         refreshMessages,

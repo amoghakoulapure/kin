@@ -3,6 +3,182 @@ export interface KinUser {
   name: string;
   email?: string | null;
   emailVerified?: boolean;
+  googleEmail?: string | null;
+  authKeyHint?: string | null;
+  hasBackupPassword?: boolean;
+  isAdmin?: boolean;
+  cohort?: string;
+}
+
+export interface BillingConfig {
+  appName: string;
+  tagline: string;
+  currency: 'INR' | 'USD' | 'EUR';
+  supportEmail: string;
+  paywallTitle: string;
+  paywallCopy: string;
+}
+
+export interface CatalogItem {
+  key: string;
+  kind: 'agent' | 'feature' | 'bundle';
+  name: string;
+  description: string;
+  icon: string;
+  badge: string;
+  priceInr: number;
+  displayPrice?: number;
+  currency?: string;
+  billingMode: 'one_time' | 'subscription';
+  intervalDays?: number | null;
+  unlocks: string[];
+  visible: boolean;
+  active: boolean;
+  unlocked?: boolean;
+}
+
+export interface Entitlement {
+  id: string;
+  userId: string;
+  itemKey: string;
+  source: string;
+  orderId?: string | null;
+  grantId?: string | null;
+  expiresAt?: number | null;
+  status: 'active' | 'revoked';
+  note?: string;
+  at: number;
+}
+
+export interface PaymentReceipt {
+  id: string;
+  userId: string;
+  userName: string;
+  itemKey: string;
+  itemName: string;
+  billingMode: string;
+  currency: string;
+  baseAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  couponCode?: string | null;
+  status: 'pending' | 'paid' | 'failed' | 'refunded' | 'disputed';
+  razorpayOrderId?: string | null;
+  razorpayPaymentId?: string | null;
+  at: number;
+  updatedAt: number;
+}
+
+export interface CouponItem {
+  code: string;
+  type: 'percent' | 'flat' | 'trial' | 'free100';
+  value: number;
+  trialDays: number;
+  globalLimit: number;
+  perUserLimit: number;
+  expiresAt: number;
+  eligibleItems: string[];
+  paused: boolean;
+  redemptions: number;
+}
+
+export interface AdminGrant {
+  id: string;
+  targetType: 'user' | 'cohort';
+  targetValue: string;
+  itemKey: string;
+  note: string;
+  expiresAt?: number | null;
+  grantedBy: string;
+  at: number;
+  revokedAt?: number | null;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+  at: number;
+}
+
+export interface ProjectTask {
+  id: string;
+  key: string;
+  title: string;
+  status: 'todo' | 'in_progress' | 'review' | 'done';
+  stage: string;
+  priority: 'urgent' | 'high' | 'medium' | 'low';
+  assignee: string;
+  startDate: string;
+  dueDate: string;
+  tags: string[];
+  subtasks: { text: string; done: boolean }[];
+  comments: { by: string; text: string; at: number }[];
+  internalOnly?: boolean;
+  color: string;
+}
+
+export interface ClientFeatureRequest {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'Feature' | 'Bug' | 'Change';
+  priority: 'Urgent' | 'High' | 'Medium' | 'Low';
+  attachmentNote: string;
+  submittedBy: string;
+  status: 'Under Review' | 'Planned' | 'Completed';
+  teamReply: string;
+  at: number;
+}
+
+export interface ProjectNotebook {
+  id: string;
+  title: string;
+  description: string;
+  coverColor: string;
+  tag: string;
+  ownerId: string;
+  clientAccessId: string;
+  clientPasscode?: string | null;
+  buildStatus: string;
+  meetingRoomUrl?: string | null;
+  members: { id: string; name: string; role: string; joinedAt: number }[];
+  tasks: ProjectTask[];
+  updates: { id: string; author: string; text: string; internalOnly: boolean; at: number }[];
+  featureRequests: ClientFeatureRequest[];
+  createdAt: number;
+}
+
+export interface ProjectInvite {
+  id: string;
+  projectId: string;
+  projectTitle: string;
+  projectColor: string;
+  fromUserId: string;
+  fromUserName: string;
+  toUserId: string;
+  toUserName: string;
+  role: string;
+  status: 'pending' | 'accepted' | 'declined';
+  at: number;
+}
+
+export interface ClientPortalData {
+  id: string;
+  title: string;
+  description: string;
+  coverColor: string;
+  tag: string;
+  clientAccessId: string;
+  buildStatus: string;
+  meetingRoomUrl: string;
+  progressPct: number;
+  team: { name: string; role: string }[];
+  tasks: ProjectTask[];
+  updates: { id: string; author: string; text: string; at: number }[];
+  featureRequests: ClientFeatureRequest[];
 }
 
 export interface SocialPerson {

@@ -22,6 +22,9 @@ service('plugins', [
     if (!p) {
       let u; try { u = new URL(body.url); } catch { fail(400, 'Enter a valid plugin URL'); }
       if (!['http:', 'https:'].includes(u.protocol) || !ALLOWED.includes(u.host)) fail(403, 'This host is not on the allowed list. Ask the server operator to add it.');
+      // Server-side entitlement check for custom webhook plugins
+      const check = await call('billing', `/internal/check?userId=${encodeURIComponent(user.id)}&userName=${encodeURIComponent(user.name)}&cohort=${encodeURIComponent(user.cohort || 'standard')}&itemKey=feature_custom_plugins`);
+      if (!check.allowed) fail(402, `Upgrade required to install custom plugins (${check.itemName || 'feature_custom_plugins'})`);
       p = { name: text(body.name, 30, 'Name'), command: text(body.command, 20, 'Command').toLowerCase(), url: u.href, help: '' };
     }
     if (installed(params.gid).some(x => x.command === p.command)) fail(409, `/${p.command} is already installed`);

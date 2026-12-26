@@ -31,4 +31,4 @@ http.createServer(async (req, res) => {
     if (!h) return send(res, 404, { error: 'Not found' });
     send(res, 200, { text: h(await readBody(req)) });
   } catch { send(res, 400, { error: 'Bad request' }); }
-}).listen(process.env.PORT || 4100, process.env.HOST || '127.0.0.1');
+}).listen(process.env.PORT || (4100 + Number(process.env.KIN_TEST_PORT_OFFSET || 0)), process.env.HOST || '127.0.0.1');

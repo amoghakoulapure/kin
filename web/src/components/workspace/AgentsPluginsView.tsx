@@ -1,10 +1,26 @@
 import React, { useState } from 'react';
-import { Bot, Copy, Plug, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import { Bot, Copy, Lock, Plug, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useKin } from '../../context/KinContext';
-import { api } from '../../lib/kinApi';
+import { api, CatalogItem } from '../../lib/kinApi';
 
-export const AgentsPluginsView: React.FC = () => {
+interface AgentsPluginsViewProps {
+  catalog?: CatalogItem[];
+  currencySymbol?: string;
+  hasAccess?: (key: string) => boolean;
+  onRequestUpgrade?: (item: CatalogItem) => void;
+}
+
+export const AgentsPluginsView: React.FC<AgentsPluginsViewProps> = ({
+  catalog = [],
+  currencySymbol = '₹',
+  hasAccess = () => false,
+  onRequestUpgrade,
+}) => {
   const { user, activeGroup, agents, modelAvailable, plugins, pluginCatalog, refreshGroupModules, notify } = useKin();
+
+  const paidAgents = catalog.filter(c => c.kind === 'agent');
+  const smallModelItem = catalog.find(c => c.key === 'feature_small_model');
+  const customPluginItem = catalog.find(c => c.key === 'feature_custom_plugins');
 
   const [newAgentName, setNewAgentName] = useState('');
   const [agentSettings, setAgentSettings] = useState<Record<string, { mode: string; model: string; instructions: string }>>({});
@@ -66,6 +82,59 @@ export const AgentsPluginsView: React.FC = () => {
             </form>
           )}
         </div>
+
+        {/* Paid Agents Catalog Strip with Server-Enforced Lock Badges & Upgrade Modals */}
+        {paidAgents.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {paidAgents.map(pa => {
+              const unlocked = hasAccess(pa.key);
+              return (
+                <div key={pa.key} className="notebook-sheet p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-[#17191E]">{pa.name}</span>
+                      <span className={`kin-badge ${unlocked ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                        {unlocked ? '✓ Unlocked' : <><Lock className="h-3 w-3" /> {currencySymbol}{pa.displayPrice ?? pa.priceInr}</>}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#555D70]">{pa.description}</p>
+                  </div>
+                  {unlocked ? (
+                    isOwner && (
+                      <button
+                        type="button"
+                        className="kin-btn-primary shrink-0 !py-1.5 text-xs"
+                        onClick={async () => {
+                          try {
+                            await api(`/agents/group/${activeGroup.id}`, 'POST', {
+                              name: pa.key.replace(/^agent_/, ''),
+                              catalogKey: pa.key,
+                              instructions: pa.description,
+                            });
+                            await refreshGroupModules();
+                            notify(`Deployed ${pa.name} to ${activeGroup.name}`);
+                          } catch (err) {
+                            notify((err as Error).message);
+                          }
+                        }}
+                      >
+                        Deploy
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      className="kin-btn shrink-0 !py-1.5 text-xs"
+                      onClick={() => onRequestUpgrade?.(pa)}
+                    >
+                      <Lock className="h-3 w-3" /> Unlock
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {agents.length === 0 ? (
           <div className="kin-card p-6 text-sm text-[#555D70]">
@@ -135,9 +204,17 @@ export const AgentsPluginsView: React.FC = () => {
                         type="button"
                         className="kin-btn !py-1.5 text-xs"
                         onClick={async () => {
-                          await api(`/agents/${a.id}`, 'PATCH', cfg);
-                          await refreshGroupModules();
-                          notify(`Saved @${a.name} settings`);
+                          if (cfg.mode === 'model' && !hasAccess('feature_small_model') && smallModelItem) {
+                            onRequestUpgrade?.(smallModelItem);
+                            return;
+                          }
+                          try {
+                            await api(`/agents/${a.id}`, 'PATCH', cfg);
+                            await refreshGroupModules();
+                            notify(`Saved @${a.name} settings`);
+                          } catch (err) {
+                            notify((err as Error).message);
+                          }
                         }}
                       >
                         <Save className="h-3.5 w-3.5" /> Save Settings
@@ -332,6 +409,10 @@ export const AgentsPluginsView: React.FC = () => {
               className="kin-card p-4 space-y-3"
               onSubmit={async e => {
                 e.preventDefault();
+                if (!hasAccess('feature_custom_plugins') && customPluginItem) {
+                  onRequestUpgrade?.(customPluginItem);
+                  return;
+                }
                 try {
                   const res = await api<{ secret: string; command: string }>(`/plugins/group/${activeGroup.id}`, 'POST', customPlugin);
                   setLastSecret({ command: res.command, secret: res.secret });

@@ -43,7 +43,11 @@ function tracker(a, msg, who) {
   if ((m = msg.match(/^done\s+#?(\d+)$/i))) { const t = a.items[m[1] - 1]; if (!t) return 'No item with that number.'; t.done = true; return `Done: ${t.text}`; }
   return null;
 }
-const newAgent = (groupId, name) => ({ id: id(), groupId, name, instructions: '', mode: 'builtin', model: 'qwen2.5:1.5b', temperature: 0.2, threshold: 0.35, examples: [], items: [], log: [] });
+const newAgent = (groupId, name, catalogKey = null) => ({ id: id(), groupId, name, catalogKey, instructions: '', mode: 'builtin', model: 'qwen2.5:1.5b', temperature: 0.2, threshold: 0.35, examples: [], items: [], log: [] });
+async function requireEntitlement(user, itemKey) {
+  const res = await call('billing', `/internal/check?userId=${encodeURIComponent(user.id)}&userName=${encodeURIComponent(user.name)}&cohort=${encodeURIComponent(user.cohort || 'standard')}&itemKey=${encodeURIComponent(itemKey)}`);
+  if (!res.allowed) fail(402, `Upgrade required to unlock ${res.itemName || itemKey}`);
+}
 function configure(a, b) {
   if (b.instructions !== undefined) a.instructions = String(b.instructions).slice(0, 2000);
   if (['builtin', 'model'].includes(b.mode)) a.mode = b.mode;
@@ -66,9 +70,17 @@ service('agents', [
     const name = text(body.name, 20, 'Agent name').toLowerCase();
     if (!/^\w+$/.test(name)) fail(400, 'Use letters, numbers or _ in the agent name');
     if (Object.values(db.data.agents).some(a => a.groupId === params.gid && a.name === name)) fail(409, 'This group already has that agent');
-    const a = newAgent(params.gid, name); configure(a, body); db.data.agents[a.id] = a; db.save(); return a;
+    // Server-side entitlement check for paid catalog agents or Small Model mode
+    const catalogKey = body.catalogKey ? String(body.catalogKey).trim() : null;
+    if (catalogKey) await requireEntitlement(user, catalogKey);
+    if (body.mode === 'model') await requireEntitlement(user, 'feature_small_model');
+    const a = newAgent(params.gid, name, catalogKey); configure(a, body); db.data.agents[a.id] = a; db.save(); return a;
   }],
-  ['PATCH', '/:aid', async ({ user, params, body }) => { const { a } = await mine(params.aid, user, true); configure(a, body); db.save(); return a; }],
+  ['PATCH', '/:aid', async ({ user, params, body }) => {
+    const { a } = await mine(params.aid, user, true);
+    if (body.mode === 'model' && a.mode !== 'model') await requireEntitlement(user, 'feature_small_model');
+    configure(a, body); db.save(); return a;
+  }],
   ['POST', '/:aid/examples', async ({ user, params, body }) => {
     const { a } = await mine(params.aid, user, true);
     if (a.examples.length >= 1000) fail(409, 'This agent has the maximum number of examples');

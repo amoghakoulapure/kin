@@ -14,8 +14,15 @@ x-service: &service
     WORK_URL: http://work:4007
     SIM_URL: http://sim:4008
     DOSSIER_URL: http://dossier:4009
+    BILLING_URL: http://billing:4010
+    PROJECTS_URL: http://projects:4011
     SAMPLE_PLUGIN_URL: http://sample-plugin:4100
     PLUGIN_ALLOWED_HOSTS: sample-plugin:4100
+    RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+    RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+    RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    ADMIN_USERS: ${ADMIN_USERS:-}
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     MODEL_URL: ${MODEL_URL:-}
     MODEL_KEY: ${MODEL_KEY:-}
     DATABASE_URL: ${DATABASE_URL:-}
@@ -59,6 +66,14 @@ services:
     <<: *service
     command: node services/dossier.js
     volumes: ["dossier-data:/data"]
+  billing:
+    <<: *service
+    command: node services/billing.js
+    volumes: ["billing-data:/data"]
+  projects:
+    <<: *service
+    command: node services/projects.js
+    volumes: ["projects-data:/data"]
   sample-plugin:
     <<: *service
     command: node services/sample-plugin.js
@@ -78,5 +93,7 @@ volumes:
   work-data:
   sim-data:
   dossier-data:
+  billing-data:
+  projects-data:
   sample-plugin-data:
   gateway-data:

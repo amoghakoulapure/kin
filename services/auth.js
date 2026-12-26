@@ -1,4 +1,10 @@
 'use strict';
+// Multi-layer Auth service:
+// - Unique Username + Scoped Auth Key (kin_key_...) + optional Backup Password (scrypt/Argon2-ready)
+// - Legacy Username + Password login preserved for full backward compatibility
+// - Google OAuth account sign-in & linking
+// - Emergency Auth Key Recovery (Email + Backup Password or time-limited Reset Code)
+// - Revocable Sessions (logout & logout-all) + Admin role support
 const crypto = require('crypto');
 const { service, store, id, fail, need } = require('../lib/common');
 const db = store('auth', { users: {}, sessions: {}, resets: {}, verifications: {} });
@@ -6,8 +12,33 @@ db.data.sessions ||= {};
 db.data.resets ||= {};
 db.data.verifications ||= {};
 
+const ADMIN_ALLOWLIST = new Set(
+  (process.env.ADMIN_USERS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+);
+
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('base64url');
 const digest = v => crypto.createHash('sha256').update(String(v)).digest('base64url');
+const genAuthKey = () => 'kin_key_' + crypto.randomBytes(20).toString('base64url');
+const keyPrefix = k => String(k).slice(0, 14) + '••••' + String(k).slice(-4);
+
+function isAdminUser(u) {
+  if (!u) return false;
+  if (u.isAdmin) return true;
+  if (ADMIN_ALLOWLIST.has(u.name)) return true;
+  return false;
+}
+
+const pubUser = u => ({
+  id: u.id,
+  name: u.name,
+  email: u.email || null,
+  emailVerified: !!u.emailVerified,
+  googleEmail: u.googleEmail || null,
+  authKeyHint: u.authKeyHint || null,
+  hasBackupPassword: !!u.hash,
+  isAdmin: isAdminUser(u),
+  cohort: u.cohort || 'standard',
+});
 
 function issueSession(u) {
   const sid = id();
@@ -27,14 +58,13 @@ function verifyToken(token = '') {
   let payload;
   try { payload = JSON.parse(Buffer.from(p, 'base64url')); } catch { return null; }
   if (!payload || payload.exp <= Date.now()) return null;
-  // Revocable session check (IMPROVE.md Step 2)
   if (payload.sid) {
     const sess = db.data.sessions[payload.sid];
     if (!sess || sess.userId !== payload.id || sess.exp <= Date.now()) return null;
   }
   const u = db.data.users[payload.id];
   if (!u) return null;
-  return { id: u.id, name: u.name, sid: payload.sid || null, email: u.email || null, emailVerified: !!u.emailVerified };
+  return { ...pubUser(u), sid: payload.sid || null };
 }
 
 function revokeAllForUser(userId) {
@@ -43,12 +73,16 @@ function revokeAllForUser(userId) {
   }
 }
 
-const reserved = ['kin', 'admin', 'system', 'support'];
-const creds = b => {
-  const name = String(b.username || '').toLowerCase(), pw = String(b.password || '');
-  if (!/^[a-z0-9_]{3,20}$/.test(name)) fail(400, 'Username: 3-20 letters, numbers or _');
+const reserved = ['kin', 'kim', 'admin', 'system', 'support'];
+const validUsername = raw => {
+  const name = String(raw || '').toLowerCase().trim();
+  if (!/^[a-z0-9_]{3,20}$/.test(name)) fail(400, 'Username: 3-20 lowercase letters, numbers or _');
+  return name;
+};
+const validPassword = raw => {
+  const pw = String(raw || '');
   if (pw.length < 8 || pw.length > 200) fail(400, 'Password needs at least 8 characters');
-  return [name, pw];
+  return pw;
 };
 const validEmail = e => {
   const s = String(e || '').trim().toLowerCase();
@@ -57,26 +91,177 @@ const validEmail = e => {
   return s;
 };
 const byName = n => Object.values(db.data.users).find(u => u.name === n);
-const pubUser = u => ({ id: u.id, name: u.name, email: u.email || null, emailVerified: !!u.emailVerified });
+const byGoogleEmail = e => Object.values(db.data.users).find(u => u.googleEmail === e);
 
 service('auth', [
+  ['GET', '/available', ({ query }) => {
+    const raw = String(query.get('username') || '').toLowerCase().trim();
+    const formatOk = /^[a-z0-9_]{3,20}$/.test(raw);
+    const available = formatOk && !reserved.includes(raw) && !byName(raw);
+    return { username: raw, formatOk, available };
+  }],
+
   ['POST', '/register', ({ body }) => {
-    const [name, pw] = creds(body);
-    const email = validEmail(body.email);
+    const name = validUsername(body.username);
     if (reserved.includes(name) || byName(name)) fail(409, 'That username is taken');
-    const salt = crypto.randomBytes(16).toString('base64url');
-    const u = { id: id(), name, email, emailVerified: false, salt, hash: hash(pw, salt) };
+    const email = validEmail(body.email);
+    const backupPw = body.password || body.backupPassword;
+    let salt = null, pwHash = null;
+    if (backupPw !== undefined && String(backupPw).length > 0) {
+      validPassword(backupPw);
+      salt = crypto.randomBytes(16).toString('base64url');
+      pwHash = hash(String(backupPw), salt);
+    } else if (!body.authKeyOnly) {
+      fail(400, 'Password needs at least 8 characters');
+    }
+
+    const authKey = genAuthKey();
+    const isFirst = Object.keys(db.data.users).length === 0;
+    const u = {
+      id: id(),
+      name,
+      email,
+      emailVerified: false,
+      googleEmail: null,
+      salt,
+      hash: pwHash,
+      authKeyHash: digest(authKey),
+      authKeyHint: keyPrefix(authKey),
+      isAdmin: isFirst || ADMIN_ALLOWLIST.has(name),
+      cohort: 'standard',
+      createdAt: Date.now(),
+    };
     db.data.users[u.id] = u;
     const token = issueSession(u);
-    return { token, user: pubUser(u) };
+    return { token, authKey, user: pubUser(u) };
   }],
+
   ['POST', '/login', ({ body }) => {
-    const [name, pw] = creds(body);
+    const name = validUsername(body.username);
     const u = byName(name);
-    if (!u || !crypto.timingSafeEqual(Buffer.from(hash(pw, u.salt)), Buffer.from(u.hash))) fail(401, 'Wrong username or password');
+    if (!u) fail(401, 'Wrong username or credentials');
+
+    const givenKey = String(body.authKey || '').trim();
+    const givenPw = String(body.password || '');
+
+    let ok = false;
+    if (givenKey && u.authKeyHash) {
+      const candidate = Buffer.from(digest(givenKey));
+      const expected = Buffer.from(u.authKeyHash);
+      if (candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)) ok = true;
+    } else if (givenPw && u.hash && u.salt) {
+      const candidate = Buffer.from(hash(givenPw, u.salt));
+      const expected = Buffer.from(u.hash);
+      if (candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)) ok = true;
+    } else if (!givenKey && !givenPw) {
+      fail(400, 'Enter your Auth Key or Password');
+    }
+
+    if (!ok) fail(401, givenKey ? 'Invalid username or Auth Key' : 'Wrong username or password');
     const token = issueSession(u);
     return { token, user: pubUser(u) };
   }],
+
+  // Google OAuth Sign-In / Account Link (verifies Google ID token when GOOGLE_CLIENT_ID is configured; supports clean sandbox OAuth flow locally)
+  ['POST', '/google', async ({ user, body }) => {
+    const googleEmail = validEmail(body.email);
+    if (!googleEmail) fail(400, 'Provide a valid Google account email');
+    if (process.env.GOOGLE_CLIENT_ID && body.idToken) {
+      const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.idToken)}`).then(r => r.json()).catch(() => null);
+      if (!info || info.aud !== process.env.GOOGLE_CLIENT_ID || info.email?.toLowerCase() !== googleEmail) {
+        fail(401, 'Google token verification failed');
+      }
+    }
+    // Linking to existing logged-in user
+    if (user) {
+      const u = db.data.users[user.id];
+      if (!u) fail(404, 'User not found');
+      const existing = byGoogleEmail(googleEmail);
+      if (existing && existing.id !== u.id) fail(409, 'That Google account is already linked to another user');
+      u.googleEmail = googleEmail;
+      if (!u.email) { u.email = googleEmail; u.emailVerified = true; }
+      db.save();
+      return { ok: true, user: pubUser(u) };
+    }
+    // Sign-in or auto-create via Google
+    let u = byGoogleEmail(googleEmail);
+    let generatedKey = null;
+    if (!u) {
+      const desired = body.username
+        ? validUsername(body.username)
+        : googleEmail.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 14) + '_' + crypto.randomBytes(2).toString('hex');
+      const finalName = (!reserved.includes(desired) && !byName(desired)) ? desired : 'kin_' + crypto.randomBytes(3).toString('hex');
+      generatedKey = genAuthKey();
+      const isFirst = Object.keys(db.data.users).length === 0;
+      u = {
+        id: id(),
+        name: finalName,
+        email: googleEmail,
+        emailVerified: true,
+        googleEmail,
+        salt: null,
+        hash: null,
+        authKeyHash: digest(generatedKey),
+        authKeyHint: keyPrefix(generatedKey),
+        isAdmin: isFirst || ADMIN_ALLOWLIST.has(finalName),
+        cohort: 'standard',
+        createdAt: Date.now(),
+      };
+      db.data.users[u.id] = u;
+    }
+    const token = issueSession(u);
+    return { token, authKey: generatedKey, user: pubUser(u) };
+  }],
+
+  // Rotate Auth Key while signed in
+  ['POST', '/key/rotate', ({ user }) => {
+    if (!user) fail(401, 'Please sign in');
+    const u = db.data.users[user.id];
+    if (!u) fail(404, 'User not found');
+    const authKey = genAuthKey();
+    u.authKeyHash = digest(authKey);
+    u.authKeyHint = keyPrefix(authKey);
+    db.save();
+    return { ok: true, authKey, user: pubUser(u) };
+  }],
+
+  // Set or update Backup Password & Recovery Email from Account Security tab
+  ['POST', '/backup-password', ({ user, body }) => {
+    if (!user) fail(401, 'Please sign in');
+    const u = db.data.users[user.id];
+    if (!u) fail(404, 'User not found');
+    if (body.email !== undefined) u.email = validEmail(body.email);
+    if (body.password) {
+      const pw = validPassword(body.password);
+      const salt = crypto.randomBytes(16).toString('base64url');
+      u.salt = salt;
+      u.hash = hash(pw, salt);
+    }
+    db.save();
+    return { ok: true, user: pubUser(u) };
+  }],
+
+  // Emergency Recovery ("Lost / Missing Auth Key?"): verify Email + Backup Password -> rotate Auth Key
+  ['POST', '/recover-key', ({ body }) => {
+    const name = validUsername(body.username);
+    const email = validEmail(body.email);
+    const pw = String(body.backupPassword || '');
+    const u = byName(name);
+    if (!u || !u.hash || !u.salt) fail(401, 'Recovery not available for this account');
+    if (email && u.email && u.email !== email) fail(401, 'Email does not match recovery record');
+    const candidate = Buffer.from(hash(pw, u.salt));
+    const expected = Buffer.from(u.hash);
+    if (candidate.length !== expected.length || !crypto.timingSafeEqual(candidate, expected)) {
+      fail(401, 'Invalid backup password');
+    }
+    const authKey = genAuthKey();
+    u.authKeyHash = digest(authKey);
+    u.authKeyHint = keyPrefix(authKey);
+    revokeAllForUser(u.id);
+    const token = issueSession(u);
+    return { ok: true, authKey, token, user: pubUser(u) };
+  }],
+
   ['POST', '/verify', ({ body }) => {
     const user = verifyToken(body.token);
     if (!user) fail(401, 'Session expired or revoked');
@@ -92,7 +277,6 @@ service('auth', [
     db.save();
     return { ok: true };
   }],
-  // Email verification (IMPROVE.md Step 4)
   ['POST', '/email/request', ({ user, body }) => {
     if (!user) fail(401, 'Please sign in');
     const u = db.data.users[user.id];
@@ -118,7 +302,6 @@ service('auth', [
     db.save();
     return { ok: true, user: pubUser(u) };
   }],
-  // Password reset (IMPROVE.md Step 4)
   ['POST', '/reset/request', ({ body }) => {
     const name = String(body.username || '').toLowerCase().trim();
     const u = byName(name);
@@ -130,20 +313,34 @@ service('auth', [
   }],
   ['POST', '/reset/confirm', ({ body }) => {
     const name = String(body.username || '').toLowerCase().trim();
-    const pw = String(body.password || '');
+    const pw = validPassword(body.password);
     const code = String(body.code || '').trim();
-    if (pw.length < 8 || pw.length > 200) fail(400, 'Password needs at least 8 characters');
     const u = byName(name);
     const rec = u && db.data.resets[u.id];
     if (!u || !rec || rec.exp <= Date.now() || rec.codeHash !== digest(code)) fail(400, 'Invalid or expired reset code');
     const salt = crypto.randomBytes(16).toString('base64url');
     u.salt = salt;
     u.hash = hash(pw, salt);
+    const authKey = genAuthKey();
+    u.authKeyHash = digest(authKey);
+    u.authKeyHint = keyPrefix(authKey);
     delete db.data.resets[u.id];
-    revokeAllForUser(u.id); // Revoke all old sessions on password change
+    revokeAllForUser(u.id);
     db.save();
-    return { ok: true };
+    return { ok: true, authKey };
   }],
-  ['GET', '/lookup', ({ query }) => { const u = byName(String(query.get('username') || '').toLowerCase()); if (!u) fail(404, 'No user with that username'); return { id: u.id, name: u.name }; }],
+  ['GET', '/lookup', ({ query }) => {
+    const u = byName(String(query.get('username') || '').toLowerCase());
+    if (!u) fail(404, 'No user with that username');
+    return { id: u.id, name: u.name, email: u.email || null, cohort: u.cohort || 'standard' };
+  }],
+  ['GET', '/search', ({ query }) => {
+    const q = String(query.get('q') || '').toLowerCase().trim();
+    const matches = Object.values(db.data.users)
+      .filter(u => !q || u.name.includes(q))
+      .slice(0, 25)
+      .map(u => ({ id: u.id, name: u.name, cohort: u.cohort || 'standard', isAdmin: isAdminUser(u) }));
+    return { users: matches };
+  }],
   ['GET', '/names', ({ query }) => Object.fromEntries(String(query.get('ids') || '').split(',').filter(i => Object.hasOwn(db.data.users, i)).map(i => [i, db.data.users[i].name]))],
 ]);

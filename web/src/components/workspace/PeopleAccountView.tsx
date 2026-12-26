@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Ban, CheckCircle2, Flag, LogOut, Mail, MessageSquare, ShieldAlert, UserPlus, Users } from 'lucide-react';
+import { Ban, CheckCircle2, Copy, Flag, KeyRound, LogOut, Mail, MessageSquare, RefreshCw, ShieldAlert, UserPlus, Users } from 'lucide-react';
 import { useKin } from '../../context/KinContext';
 import { api } from '../../lib/kinApi';
 
@@ -8,12 +8,15 @@ interface PeopleAccountViewProps {
 }
 
 export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat }) => {
-  const { user, social, selectGroup, refreshAll, logout, notify } = useKin();
+  const { user, social, selectGroup, refreshAll, logout, rotateAuthKey, continueWithGoogle, setBackupPassword, notify } = useKin();
 
   const [friendName, setFriendName] = useState('');
   const [reportUser, setReportUser] = useState('');
   const [reportReason, setReportReason] = useState('');
   const [emailInput, setEmailInput] = useState(user?.email || '');
+  const [backupPwInput, setBackupPwInput] = useState('');
+  const [googleEmailInput, setGoogleEmailInput] = useState(user?.googleEmail || '');
+  const [freshAuthKey, setFreshAuthKey] = useState<string | null>(null);
   const [verifyCode, setVerifyCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
 
@@ -210,7 +213,7 @@ export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat
 
             <div className="flex flex-wrap gap-2 border-t border-[#E4E7EE] pt-3">
               <button type="button" className="kin-btn-ghost flex-1 text-xs" onClick={() => logout(false)}>
-                <LogOut className="h-3.5 w-3.5" /> Sign Out (This Device)
+                <LogOut className="h-3.5 w-3.5" /> Lock / Sign Out
               </button>
               <button
                 type="button"
@@ -220,6 +223,103 @@ export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat
                 <ShieldAlert className="h-3.5 w-3.5" /> Logout Everywhere
               </button>
             </div>
+          </div>
+
+          {/* Auth Key, Google Linking & Backup Password */}
+          <div className="kin-card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-[#374151]">
+                <KeyRound className="h-4 w-4 text-[#5267FF]" /> Auth Key &amp; Recovery Vault
+              </h2>
+              <span className="font-mono text-[11px] text-[#6B7280]">{user.authKeyHint || 'kin_key_••••'}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F7F6F2] p-3 text-xs">
+              <div>
+                <div className="font-semibold text-[#17191E]">Unique Username: @{user.name}</div>
+                <div className="text-[#555D70]">
+                  Google Account: {user.googleEmail ? <strong>{user.googleEmail}</strong> : 'Not linked'}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="kin-btn-ghost !py-1 text-xs"
+                onClick={async () => {
+                  const key = await rotateAuthKey();
+                  setFreshAuthKey(key);
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Rotate Auth Key
+              </button>
+            </div>
+
+            {freshAuthKey && (
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 space-y-1.5 text-xs">
+                <div className="font-semibold text-emerald-900">New Auth Key (shown once — copy now):</div>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 break-all rounded bg-white p-1.5 font-mono text-[11px]">{freshAuthKey}</code>
+                  <button
+                    type="button"
+                    className="kin-btn !py-1 text-xs shrink-0"
+                    onClick={() => {
+                      navigator.clipboard.writeText(freshAuthKey).catch(() => {});
+                      notify('Copied new Auth Key');
+                    }}
+                  >
+                    <Copy className="h-3 w-3" /> Copy
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form
+              className="flex gap-2"
+              onSubmit={async e => {
+                e.preventDefault();
+                try {
+                  await continueWithGoogle(googleEmailInput);
+                } catch (err) {
+                  notify((err as Error).message);
+                }
+              }}
+            >
+              <input
+                className="kin-input text-xs"
+                type="email"
+                placeholder="Link Google email (name@gmail.com)"
+                value={googleEmailInput}
+                onChange={e => setGoogleEmailInput(e.target.value)}
+                required
+              />
+              <button type="submit" className="kin-btn-ghost shrink-0 text-xs">
+                Link Google
+              </button>
+            </form>
+
+            <form
+              className="flex gap-2"
+              onSubmit={async e => {
+                e.preventDefault();
+                try {
+                  await setBackupPassword(emailInput, backupPwInput);
+                  setBackupPwInput('');
+                } catch (err) {
+                  notify((err as Error).message);
+                }
+              }}
+            >
+              <input
+                className="kin-input text-xs"
+                type="password"
+                placeholder="Set / update Backup Password (8+ chars)"
+                value={backupPwInput}
+                onChange={e => setBackupPwInput(e.target.value)}
+                required
+              />
+              <button type="submit" className="kin-btn shrink-0 text-xs">
+                Save Backup PW
+              </button>
+            </form>
           </div>
 
           <div className="kin-card p-5 space-y-3">

@@ -1,9 +1,9 @@
 'use strict';
-// The only public door: serves the 3D book web app, checks revocable sessions, enforces rate limits, forwards to services.
+// The only public door: serves the web app, verifies revocable sessions, enforces rate limits, routes to services & webhooks.
 const http = require('http'), fs = require('fs'), path = require('path');
-const { url, need, readBody, send, call, HttpError, PORTS } = require('../lib/common');
+const { url, need, readBody, readRawBody, send, call, HttpError, PORTS } = require('../lib/common');
 const INTERNAL = need('INTERNAL_SECRET');
-const SERVICES = ['social', 'chat', 'calls', 'agents', 'plugins', 'work', 'sim', 'dossier'];
+const SERVICES = ['social', 'chat', 'calls', 'agents', 'plugins', 'work', 'sim', 'dossier', 'billing', 'projects'];
 const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split(',').map(s => s.trim()).filter(Boolean));
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -71,7 +71,7 @@ http.createServer(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader(
       'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; connect-src 'self' blob: data:; worker-src 'self' blob:; frame-ancestors 'none'"
+      "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; connect-src 'self' blob: data: https://api.razorpay.com https://lumberjack.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; worker-src 'self' blob:; frame-ancestors 'none'"
     );
     const u = new URL(req.url, 'http://x');
     if (!u.pathname.startsWith('/api/')) {
@@ -82,8 +82,36 @@ http.createServer(async (req, res) => {
     const ip = clientIp(req);
     const bearer = req.headers.authorization?.replace(/^Bearer /, '');
     const rawToken = bearer || req.headers.cookie?.match(/(?:^|;\s*)kin=([^;]+)/)?.[1];
+
+    // Razorpay Webhook (public, verified strictly by x-razorpay-signature over exact raw body)
+    if (req.method === 'POST' && u.pathname === '/api/billing/webhook/razorpay') {
+      const rawBuf = await readRawBody(req);
+      const out = await call('billing', '/webhook/razorpay', {
+        method: 'POST',
+        body: rawBuf.toString('utf8'),
+        headers: {
+          'x-razorpay-signature': String(req.headers['x-razorpay-signature'] || ''),
+          'x-razorpay-event-id': String(req.headers['x-razorpay-event-id'] || ''),
+        },
+      });
+      return send(res, 200, out);
+    }
+
     // Cookie requests that change data must be JSON, which other sites cannot send without permission.
     if (req.method !== 'GET' && !bearer && !req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Send JSON');
+
+    // Public branding/catalog config
+    if (req.method === 'GET' && u.pathname === '/api/billing/public/config') {
+      const out = await call('billing', '/public/config');
+      return send(res, 200, out);
+    }
+
+    // Public live username availability check for onboarding
+    if (req.method === 'GET' && u.pathname === '/api/auth/available') {
+      limit('api', 'ip:' + ip, Number(process.env.API_PER_MINUTE || 300));
+      const out = await call('auth', '/available' + u.search);
+      return send(res, 200, out);
+    }
 
     // Public recruiter dossier view (read-only, shows only student-shared entries)
     const pubDossier = u.pathname.match(/^\/api\/dossier\/public\/([A-Za-z0-9_-]+)$/);
@@ -93,8 +121,25 @@ http.createServer(async (req, res) => {
       return send(res, 200, out);
     }
 
-    // Public auth endpoints (register, login, password reset)
-    if (['/api/auth/register', '/api/auth/login', '/api/auth/reset/request', '/api/auth/reset/confirm'].includes(u.pathname)) {
+    // Public Client Guest Portal (access via Client Project ID + optional passcode — no team Auth Key required)
+    const clientPortalGet = u.pathname.match(/^\/api\/projects\/client\/([A-Za-z0-9_-]+)$/);
+    if (req.method === 'GET' && clientPortalGet) {
+      limit('api', 'ip:' + ip, Number(process.env.API_PER_MINUTE || 300));
+      const out = await call('projects', '/client/' + encodeURIComponent(clientPortalGet[1]) + u.search);
+      return send(res, 200, out);
+    }
+    const clientPortalReq = u.pathname.match(/^\/api\/projects\/client\/([A-Za-z0-9_-]+)\/requests$/);
+    if (req.method === 'POST' && clientPortalReq) {
+      limit('api', 'ip:' + ip, Number(process.env.API_PER_MINUTE || 300));
+      const out = await call('projects', '/client/' + encodeURIComponent(clientPortalReq[1]) + '/requests', {
+        method: 'POST',
+        body: await readBody(req),
+      });
+      return send(res, 200, out);
+    }
+
+    // Public auth endpoints (register, login, password reset, emergency auth-key recovery, Google OAuth sign-in)
+    if (['/api/auth/register', '/api/auth/login', '/api/auth/reset/request', '/api/auth/reset/confirm', '/api/auth/recover-key'].includes(u.pathname)) {
       limit('auth', 'ip:' + ip, Number(process.env.AUTH_PER_MINUTE || 20));
       const out = await call('auth', u.pathname.slice('/api/auth'.length), { method: 'POST', body: await readBody(req) });
       if (out.token) res.setHeader('set-cookie', cookie(req, out.token, 7 * 86400));
@@ -102,6 +147,15 @@ http.createServer(async (req, res) => {
     }
 
     const user = await verifySession(rawToken);
+
+    // Google OAuth can work both signed-out (sign-in/sign-up) and signed-in (link account)
+    if (req.method === 'POST' && u.pathname === '/api/auth/google') {
+      limit('auth', 'ip:' + ip, Number(process.env.AUTH_PER_MINUTE || 20));
+      const out = await call('auth', '/google', { method: 'POST', body: await readBody(req), user });
+      if (out.token) res.setHeader('set-cookie', cookie(req, out.token, 7 * 86400));
+      return send(res, 200, out);
+    }
+
     if (u.pathname === '/api/auth/logout') {
       if (user) await call('auth', '/logout', { method: 'POST', user }).catch(() => {});
       res.setHeader('set-cookie', cookie(req, '', 0));
@@ -109,26 +163,27 @@ http.createServer(async (req, res) => {
     }
     if (!user) throw new HttpError(401, 'Please sign in');
 
-    // Authenticated rate limits (IMPROVE.md Step 3): per-user so one flood never blocks other users
+    // Authenticated per-user rate limits
     limit('api', 'u:' + user.id, Number(process.env.API_PER_MINUTE || 300));
     if (req.method === 'POST' && /^\/api\/chat\/channels\/[^/]+\/messages$/.test(u.pathname)) {
       limit('msg', 'u:' + user.id, Number(process.env.MSG_PER_MINUTE || 60));
     }
 
     if (u.pathname === '/api/auth/me') return send(res, 200, user);
+    if (u.pathname === '/api/auth/search') return send(res, 200, await call('auth', '/search' + u.search));
     if (u.pathname === '/api/auth/logout-all') {
       await call('auth', '/logout-all', { method: 'POST', user });
       res.setHeader('set-cookie', cookie(req, '', 0));
       return send(res, 200, { ok: true });
     }
-    if (u.pathname === '/api/auth/email/request' || u.pathname === '/api/auth/email/verify') {
+    if (['/api/auth/email/request', '/api/auth/email/verify', '/api/auth/key/rotate', '/api/auth/backup-password'].includes(u.pathname)) {
       const out = await call('auth', u.pathname.slice('/api/auth'.length), { method: 'POST', body: await readBody(req), user });
       return send(res, 200, out);
     }
 
     const [, svc, rest = ''] = u.pathname.match(/^\/api\/(\w+)(\/.*)?$/) || [];
-    if (!SERVICES.includes(svc) || /^\/(internal|on-message|check|offline)/i.test(rest)) throw new HttpError(404, 'Not found');
-    const target = new URL(url(svc) + rest + u.search);
+    if (!SERVICES.includes(svc) || /^\/(internal|on-message|check|offline)(\/|$)/i.test(rest)) throw new HttpError(404, 'Not found');
+    const target = new URL(url(svc) + (rest || '/') + u.search);
     const proxyHeaders = {
       'content-type': 'application/json',
       'x-internal': INTERNAL,
