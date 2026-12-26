@@ -31,9 +31,13 @@ service('dossier', [
     db.save();
     return { shareToken: p.shareToken };
   }],
-  // Recruiter read-only view: sees ONLY entries explicitly marked shared === true
+  // Recruiter read-only view: sees ONLY entries explicitly marked shared === true (constant-time token match)
   ['GET', '/public/:token', ({ params }) => {
-    const p = Object.values(db.data.profiles).find(x => x.shareToken === params.token);
+    const given = Buffer.from(String(params.token || ''));
+    const p = Object.values(db.data.profiles).find(x => {
+      const exp = Buffer.from(String(x.shareToken || ''));
+      return exp.length > 0 && exp.length === given.length && crypto.timingSafeEqual(exp, given);
+    });
     if (!p) fail(404, 'Dossier link not found');
     return {
       userName: p.userName,

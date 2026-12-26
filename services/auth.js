@@ -17,7 +17,23 @@ const ADMIN_ALLOWLIST = new Set(
 );
 
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('base64url');
-const digest = v => crypto.createHash('sha256').update(String(v)).digest('base64url');
+const legacyDigest = v => crypto.createHash('sha256').update(String(v)).digest('base64url');
+const digest = v => crypto.createHmac('sha256', need('TOKEN_SECRET')).update(String(v)).digest('base64url');
+const safeEqual = (a, b) => {
+  const ba = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+};
+const verifyAuthKeyHash = (rawKey, storedHash) => {
+  if (!rawKey || !storedHash) return { ok: false, legacy: false };
+  if (safeEqual(digest(rawKey), storedHash)) return { ok: true, legacy: false };
+  if (safeEqual(legacyDigest(rawKey), storedHash)) return { ok: true, legacy: true };
+  return { ok: false, legacy: false };
+};
+const allowFirstUserAdmin = () =>
+  Object.keys(db.data.users).length === 0 && ADMIN_ALLOWLIST.size === 0 && process.env.NODE_ENV !== 'production';
+const allowDevResetCodes = () =>
+  process.env.KIN_ALLOW_DEV_RESET_CODES === '1' && process.env.NODE_ENV !== 'production';
 const genAuthKey = () => 'kin_key_' + crypto.randomBytes(20).toString('base64url');
 const keyPrefix = k => String(k).slice(0, 14) + '••••' + String(k).slice(-4);
 
@@ -128,7 +144,7 @@ async function verifySupabaseAccessToken(accessToken) {
       const baseName = rawDesired.length >= 3 ? rawDesired : 'kin_' + crypto.randomBytes(2).toString('hex');
       const finalName = !reserved.includes(baseName) && !byName(baseName) ? baseName : baseName.slice(0, 14) + '_' + crypto.randomBytes(2).toString('hex');
       generatedKey = genAuthKey();
-      const isFirst = Object.keys(db.data.users).length === 0;
+      const isFirst = allowFirstUserAdmin();
       u = {
         id: id(),
         supabaseId: sbUser.id,
@@ -182,7 +198,7 @@ service('auth', [
     }
 
     const authKey = genAuthKey();
-    const isFirst = Object.keys(db.data.users).length === 0;
+    const isFirst = allowFirstUserAdmin();
     const u = {
       id: id(),
       name,
@@ -212,13 +228,16 @@ service('auth', [
 
     let ok = false;
     if (givenKey && u.authKeyHash) {
-      const candidate = Buffer.from(digest(givenKey));
-      const expected = Buffer.from(u.authKeyHash);
-      if (candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)) ok = true;
+      const check = verifyAuthKeyHash(givenKey, u.authKeyHash);
+      if (check.ok) {
+        ok = true;
+        if (check.legacy) {
+          u.authKeyHash = digest(givenKey);
+          db.save();
+        }
+      }
     } else if (givenPw && u.hash && u.salt) {
-      const candidate = Buffer.from(hash(givenPw, u.salt));
-      const expected = Buffer.from(u.hash);
-      if (candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)) ok = true;
+      if (safeEqual(hash(givenPw, u.salt), u.hash)) ok = true;
     } else if (!givenKey && !givenPw) {
       fail(400, 'Enter your Auth Key or Password');
     }
@@ -260,7 +279,7 @@ service('auth', [
         : googleEmail.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 14) + '_' + crypto.randomBytes(2).toString('hex');
       const finalName = (!reserved.includes(desired) && !byName(desired)) ? desired : 'kin_' + crypto.randomBytes(3).toString('hex');
       generatedKey = genAuthKey();
-      const isFirst = Object.keys(db.data.users).length === 0;
+      const isFirst = allowFirstUserAdmin();
       u = {
         id: id(),
         name: finalName,
@@ -366,13 +385,13 @@ service('auth', [
     const code = crypto.randomBytes(4).toString('hex').toUpperCase();
     db.data.verifications[u.id] = { codeHash: digest(code), email, exp: Date.now() + 15 * 60_000 };
     db.save();
-    return { ok: true, email, devCode: process.env.NODE_ENV === 'production' ? undefined : code };
+    return { ok: true, email, devCode: allowDevResetCodes() ? code : undefined };
   }],
   ['POST', '/email/verify', ({ user, body }) => {
     if (!user) fail(401, 'Please sign in');
     const rec = db.data.verifications[user.id];
     const code = String(body.code || '').trim().toUpperCase();
-    if (!rec || rec.exp <= Date.now() || rec.codeHash !== digest(code)) fail(400, 'Invalid or expired verification code');
+    if (!rec || rec.exp <= Date.now() || !safeEqual(rec.codeHash, digest(code))) fail(400, 'Invalid or expired verification code');
     const u = db.data.users[user.id];
     u.email = rec.email;
     u.emailVerified = true;
@@ -387,7 +406,7 @@ service('auth', [
     const code = crypto.randomBytes(6).toString('base64url');
     db.data.resets[u.id] = { codeHash: digest(code), exp: Date.now() + 15 * 60_000 };
     db.save();
-    return { ok: true, message: 'Reset code issued.', devCode: process.env.NODE_ENV === 'production' ? undefined : code };
+    return { ok: true, message: 'If that account exists, a reset code was prepared.', devCode: allowDevResetCodes() ? code : undefined };
   }],
   ['POST', '/reset/confirm', ({ body }) => {
     const name = String(body.username || '').toLowerCase().trim();
@@ -395,7 +414,7 @@ service('auth', [
     const code = String(body.code || '').trim();
     const u = byName(name);
     const rec = u && db.data.resets[u.id];
-    if (!u || !rec || rec.exp <= Date.now() || rec.codeHash !== digest(code)) fail(400, 'Invalid or expired reset code');
+    if (!u || !rec || rec.exp <= Date.now() || !safeEqual(rec.codeHash, digest(code))) fail(400, 'Invalid or expired reset code');
     const salt = crypto.randomBytes(16).toString('base64url');
     u.salt = salt;
     u.hash = hash(pw, salt);

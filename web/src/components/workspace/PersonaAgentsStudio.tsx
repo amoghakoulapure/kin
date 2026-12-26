@@ -46,6 +46,15 @@ export const PersonaAgentsStudio: React.FC = () => {
     load();
   }, [load]);
 
+  useEffect(() => {
+    const onSse = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string; message?: { bot?: boolean } }>).detail;
+      if (detail?.type === 'message' && detail.message?.bot) load();
+    };
+    window.addEventListener('kin:sse', onSse);
+    return () => window.removeEventListener('kin:sse', onSse);
+  }, [load]);
+
   if (!activeGroup || !user || !data) return null;
   const isOwner = activeGroup.owner === user.id;
 

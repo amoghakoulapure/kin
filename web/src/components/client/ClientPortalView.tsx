@@ -54,6 +54,9 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
                   CLIENT PORTAL · {portal.clientAccessId}
                 </span>
+                <span className="rounded-full bg-[#5267FF]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#5267FF]">
+                  ● Live Sync
+                </span>
               </div>
               <div className="text-[11px] text-[#555D70]">{appName} Read-Only Stakeholder Edition</div>
             </div>
@@ -94,25 +97,31 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
               <div className="font-mono text-[11px] font-semibold uppercase text-[#6B7280]">
                 Active Milestones ({portal.tasks.length})
               </div>
-              {portal.tasks.map(t => (
-                <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E8E5DC] bg-[#FAF9F5] px-3.5 py-2.5 text-sm">
-                  <div className="flex items-center gap-2.5">
-                    {t.status === 'done' ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <Clock className="h-4 w-4 text-[#5267FF] shrink-0" />
-                    )}
-                    <span className="font-mono text-xs text-[#6B7280]">{t.key}</span>
-                    <span className="font-medium">{t.title}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] border border-[#E5E2D9]">
-                      {t.stage}
-                    </span>
-                    <span className="font-mono text-[11px] text-[#555D70]">Due {t.dueDate}</span>
-                  </div>
+              {portal.tasks.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#D5D1C5] p-6 text-center text-xs text-[#6B7280]">
+                  No public milestones published yet. Tasks created by the team will appear here live.
                 </div>
-              ))}
+              ) : (
+                portal.tasks.map(t => (
+                  <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E8E5DC] bg-[#FAF9F5] px-3.5 py-2.5 text-sm">
+                    <div className="flex items-center gap-2.5">
+                      {t.status === 'done' ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Clock className="h-4 w-4 text-[#5267FF] shrink-0" />
+                      )}
+                      <span className="font-mono text-xs text-[#6B7280]">{t.key}</span>
+                      <span className="font-medium">{t.title}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] border border-[#E5E2D9]">
+                        {t.stage}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#555D70]">Due {t.dueDate}</span>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
@@ -132,6 +141,9 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({
                 type="button"
                 className={inCall ? 'kin-btn !bg-rose-600 !border-rose-600 w-full' : 'kin-btn-primary w-full'}
                 onClick={() => {
+                  if (!inCall && /^https?:\/\//i.test(portal.meetingRoomUrl)) {
+                    window.open(portal.meetingRoomUrl, '_blank', 'noopener,noreferrer');
+                  }
                   setInCall(v => !v);
                   notify(inCall ? 'Left meeting room' : `Joined live call room ${portal.meetingRoomUrl}`);
                 }}

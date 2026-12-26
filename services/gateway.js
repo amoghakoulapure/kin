@@ -18,6 +18,8 @@ const MIME = {
 };
 
 const buckets = { auth: new Map(), msg: new Map(), api: new Map() };
+const MAX_BUCKET_KEYS = 20_000;
+const MAX_PROXY_BYTES = 250_000;
 setInterval(() => { buckets.auth.clear(); buckets.msg.clear(); buckets.api.clear(); }, 60_000).unref();
 
 function clientIp(req) {
@@ -30,9 +32,20 @@ function clientIp(req) {
 
 function limit(bucketName, key, max) {
   const map = buckets[bucketName];
+  if (!map.has(key) && map.size >= MAX_BUCKET_KEYS) map.clear();
   const next = (map.get(key) || 0) + 1;
   map.set(key, next);
   if (next > max) throw new HttpError(429, 'Too many requests. Please pause a moment.');
+}
+
+function assertSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return;
+  const host = req.headers.host;
+  if (!host) throw new HttpError(403, 'Missing Host header');
+  let parsed;
+  try { parsed = new URL(origin); } catch { throw new HttpError(403, 'Invalid Origin header'); }
+  if (parsed.host !== host) throw new HttpError(403, 'Cross-origin request blocked');
 }
 
 async function verifySession(token) {
@@ -72,6 +85,10 @@ function serveStatic(pathname, res) {
 http.createServer(async (req, res) => {
   try {
     res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
+    res.setHeader('permissions-policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=()');
+    if (isHttps(req)) res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
     res.setHeader(
       'content-security-policy',
       "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; connect-src 'self' blob: data: https://*.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; worker-src 'self' blob:; frame-ancestors 'none'"
@@ -100,8 +117,12 @@ http.createServer(async (req, res) => {
       return send(res, 200, out);
     }
 
-    // Cookie requests that change data must be JSON, which other sites cannot send without permission.
-    if (req.method !== 'GET' && !bearer && !req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Send JSON');
+    // Cookie requests that change data must be same-origin JSON (CSRF defense-in-depth alongside SameSite=Strict).
+    if (req.method !== 'GET' && !bearer) {
+      assertSameOrigin(req);
+      if (!req.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Send JSON');
+    }
+    if (u.pathname === '/api/chat/events') assertSameOrigin(req);
 
     // Public branding/catalog config
     if (req.method === 'GET' && u.pathname === '/api/billing/public/config') {
@@ -124,19 +145,22 @@ http.createServer(async (req, res) => {
       return send(res, 200, out);
     }
 
-    // Public Client Guest Portal (access via Client Project ID + optional passcode — no team Auth Key required)
+    // Public Client Guest Portal (access via Client Project ID + optional x-client-passcode header — brute-force throttled)
     const clientPortalGet = u.pathname.match(/^\/api\/projects\/client\/([A-Za-z0-9_-]+)$/);
     if (req.method === 'GET' && clientPortalGet) {
-      limit('api', 'ip:' + ip, Number(process.env.API_PER_MINUTE || 300));
-      const out = await call('projects', '/client/' + encodeURIComponent(clientPortalGet[1]) + u.search);
+      limit('auth', 'portal:' + ip, Number(process.env.AUTH_PER_MINUTE || 20));
+      const out = await call('projects', '/client/' + encodeURIComponent(clientPortalGet[1]) + u.search, {
+        headers: req.headers['x-client-passcode'] ? { 'x-client-passcode': String(req.headers['x-client-passcode']) } : undefined,
+      });
       return send(res, 200, out);
     }
     const clientPortalReq = u.pathname.match(/^\/api\/projects\/client\/([A-Za-z0-9_-]+)\/requests$/);
     if (req.method === 'POST' && clientPortalReq) {
-      limit('api', 'ip:' + ip, Number(process.env.API_PER_MINUTE || 300));
+      limit('auth', 'portal-req:' + ip, Number(process.env.AUTH_PER_MINUTE || 20));
       const out = await call('projects', '/client/' + encodeURIComponent(clientPortalReq[1]) + '/requests', {
         method: 'POST',
         body: await readBody(req),
+        headers: req.headers['x-client-passcode'] ? { 'x-client-passcode': String(req.headers['x-client-passcode']) } : undefined,
       });
       return send(res, 200, out);
     }
@@ -190,6 +214,8 @@ http.createServer(async (req, res) => {
 
     const [, svc, rest = ''] = u.pathname.match(/^\/api\/(\w+)(\/.*)?$/) || [];
     if (!SERVICES.includes(svc) || /^\/(internal|on-message|check|offline)(\/|$)/i.test(rest)) throw new HttpError(404, 'Not found');
+    const cl = Number(req.headers['content-length'] || 0);
+    if (cl > MAX_PROXY_BYTES) throw new HttpError(413, 'Request too large');
     const target = new URL(url(svc) + (rest || '/') + u.search);
     const proxyHeaders = {
       'content-type': 'application/json',

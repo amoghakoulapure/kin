@@ -330,11 +330,15 @@ export interface DossierProfile {
 export async function api<T = Record<string, unknown>>(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET',
-  body?: unknown
+  body?: unknown,
+  extraHeaders?: Record<string, string>
 ): Promise<T> {
   const r = await fetch('/api' + path, {
     method,
-    headers: method === 'GET' ? {} : { 'content-type': 'application/json' },
+    headers: {
+      ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
+      ...(extraHeaders || {}),
+    },
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
   });
   const data = await r.json().catch(() => ({}));

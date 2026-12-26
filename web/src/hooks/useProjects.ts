@@ -28,6 +28,19 @@ export function useProjects(signedIn: boolean) {
     refreshProjects();
   }, [refreshProjects]);
 
+  // Live SSE auto-sync when any teammate or client updates a project
+  useEffect(() => {
+    if (!signedIn) return;
+    const onSse = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === 'project-updated' || detail?.type === 'invites-updated') {
+        refreshProjects();
+      }
+    };
+    window.addEventListener('kin:sse', onSse);
+    return () => window.removeEventListener('kin:sse', onSse);
+  }, [signedIn, refreshProjects]);
+
   const activeProject = projects.find(p => p.id === activeProjectId) || null;
 
   const createProject = useCallback(async (payload: { title: string; description?: string; coverColor?: string; tag?: string; clientPasscode?: string }) => {
@@ -113,6 +126,16 @@ export function useInvites(signedIn: boolean) {
     refreshInvites();
   }, [refreshInvites]);
 
+  useEffect(() => {
+    if (!signedIn) return;
+    const onSse = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === 'invites-updated') refreshInvites();
+    };
+    window.addEventListener('kin:sse', onSse);
+    return () => window.removeEventListener('kin:sse', onSse);
+  }, [signedIn, refreshInvites]);
+
   const sendInvite = useCallback(async (projectId: string, username: string, role: string) => {
     const inv = await api<ProjectInvite>(`/projects/${projectId}/invites`, 'POST', { username, role });
     await refreshInvites();
@@ -135,13 +158,43 @@ export function useClientPortal() {
 
   const openPortal = useCallback(async (accessId: string, passcode = '', displayName = '') => {
     const cleanId = accessId.trim().toUpperCase();
-    const qs = passcode.trim() ? `?passcode=${encodeURIComponent(passcode.trim())}` : '';
-    const data = await api<ClientPortalData>(`/projects/client/${encodeURIComponent(cleanId)}${qs}`);
+    const cleanPass = passcode.trim();
+    const data = await api<ClientPortalData>(
+      `/projects/client/${encodeURIComponent(cleanId)}`,
+      'GET',
+      undefined,
+      cleanPass ? { 'x-client-passcode': cleanPass } : undefined
+    );
     setPortal(data);
-    setPasscodeUsed(passcode.trim());
+    setPasscodeUsed(cleanPass);
     if (displayName.trim()) setClientDisplayName(displayName.trim());
     return data;
   }, []);
+
+  // Keep Client Portal live-synced with team progress, sticky notes & request statuses
+  useEffect(() => {
+    if (!portal?.clientAccessId) return;
+    const sync = async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const fresh = await api<ClientPortalData>(
+          `/projects/client/${encodeURIComponent(portal.clientAccessId)}`,
+          'GET',
+          undefined,
+          passcodeUsed ? { 'x-client-passcode': passcodeUsed } : undefined
+        );
+        setPortal(fresh);
+      } catch {
+        // ignore transient refresh error
+      }
+    };
+    const timer = window.setInterval(sync, 8000);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', sync);
+    };
+  }, [portal?.clientAccessId, passcodeUsed]);
 
   const submitFeatureRequest = useCallback(
     async (payload: { title: string; description: string; kind: string; priority: string; attachmentNote?: string }) => {
@@ -149,7 +202,8 @@ export function useClientPortal() {
       const res = await api<{ portal: ClientPortalData }>(
         `/projects/client/${encodeURIComponent(portal.clientAccessId)}/requests`,
         'POST',
-        { ...payload, passcode: passcodeUsed, clientName: clientDisplayName }
+        { ...payload, clientName: clientDisplayName },
+        passcodeUsed ? { 'x-client-passcode': passcodeUsed } : undefined
       );
       setPortal(res.portal);
       return res.portal;

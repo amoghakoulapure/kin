@@ -109,6 +109,20 @@ export function useBilling(signedIn: boolean, isAdmin: boolean) {
     if (isAdmin) refreshAdmin();
   }, [isAdmin, refreshAdmin]);
 
+  // Live SSE auto-sync when Admin updates branding/catalog/grants or a Razorpay webhook settles
+  useEffect(() => {
+    if (!signedIn) return;
+    const onSse = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === 'billing-updated') {
+        refreshBilling();
+        if (isAdmin) refreshAdmin();
+      }
+    };
+    window.addEventListener('kin:sse', onSse);
+    return () => window.removeEventListener('kin:sse', onSse);
+  }, [signedIn, isAdmin, refreshBilling, refreshAdmin]);
+
   const hasAccess = useCallback(
     (itemKey: string) => {
       if (allUnlocked) return true;

@@ -68,6 +68,7 @@ interface KinContextValue {
   recoverAuthKey: (username: string, email: string, backupPassword: string) => Promise<string>;
   setBackupPassword: (email: string, password?: string) => Promise<void>;
   logout: (everywhere?: boolean) => Promise<void>;
+  refreshMe: () => Promise<void>;
   refreshAll: () => Promise<void>;
   refreshMessages: (cid?: string) => Promise<void>;
   refreshGroupModules: (gid?: string) => Promise<void>;
@@ -415,7 +416,7 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // SSE event stream when signed in
+  // SSE event stream when signed in — keeps chat, projects, invites, social, work, agents & billing live on-time
   useEffect(() => {
     if (!user) return;
     refreshAll();
@@ -425,11 +426,25 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       chain = chain
         .then(async () => {
           const e = JSON.parse(ev.data);
+          window.dispatchEvent(new CustomEvent('kin:sse', { detail: e }));
           if (e.type === 'message' && e.channelId === activeChannelRef.current) {
             setMessages(prev => (prev.some(m => m.id === e.message.id) ? prev : [...prev, e.message]));
             if (e.message.bot) await refreshGroupModules();
           }
           if (e.type === 'groups') await refreshAll();
+          if (e.type === 'social-updated') {
+            const soc = await api<SocialState>('/social/friends').catch(() => null);
+            if (soc) setSocial(soc);
+          }
+          if (e.type === 'work-updated') {
+            await Promise.all([refreshGroupModules(), refreshWork()]);
+          }
+          if (e.type === 'invites-updated' && e.projectTitle && e.fromUserName) {
+            notify(`New invite from @${e.fromUserName} to ${e.projectTitle} (${e.role})`);
+          }
+          if (e.type === 'project-updated' && e.reason === 'client-request' && e.title) {
+            notify(`New client request from ${e.submittedBy || 'Client'}: "${e.title}"`);
+          }
           if (e.type === 'call-signal' && e.channelId === callRef.current.cid) {
             await handleSignal(e.from, e.data);
           }
@@ -442,7 +457,7 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       es.close();
     };
-  }, [user, refreshAll, refreshGroupModules, handleSignal, closePeer]);
+  }, [user, refreshAll, refreshGroupModules, refreshWork, handleSignal, closePeer, notify]);
 
   const selectGroup = useCallback(
     (gid: string) => {
@@ -581,6 +596,15 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('Recovery settings updated');
   }, [notify]);
 
+  const refreshMe = useCallback(async () => {
+    try {
+      const me = await api<KinUser>('/auth/me');
+      setUser(me);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const logout = useCallback(async (everywhere = false) => {
     await hangupCall();
     const sb = getSupabase();
@@ -650,6 +674,7 @@ export const KinProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recoverAuthKey,
         setBackupPassword,
         logout,
+        refreshMe,
         refreshAll,
         refreshMessages,
         refreshGroupModules,

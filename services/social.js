@@ -6,6 +6,7 @@ db.data.reports ||= [];
 
 const key = (a, b) => [a, b].sort().join(':');
 const isBlockedBetween = (a, b) => (db.data.blocks[a] || []).includes(b) || (db.data.blocks[b] || []).includes(a);
+const emitSocial = ids => call('chat', '/internal/emit', { method: 'POST', body: { userIds: [...new Set(ids)], event: { type: 'social-updated' } } }).catch(() => {});
 
 async function list(user) {
   const rows = Object.entries(db.data.links).map(([k, v]) => ({ ids: k.split(':'), ...v })).filter(r => r.ids.includes(user.id));
@@ -31,15 +32,16 @@ service('social', [
     const k = key(user.id, other.id), link = db.data.links[k];
     if (link?.status === 'friends') fail(409, 'You are already friends');
     db.data.links[k] = link && link.from !== user.id ? { from: link.from, status: 'friends' } : { from: user.id, status: 'pending' };
-    db.save(); return list(user);
+    db.save(); emitSocial([user.id, other.id]); return list(user);
   }],
   ['POST', '/friends/respond', ({ user, body }) => {
-    const k = key(user.id, String(body.userId)), link = db.data.links[k];
+    const otherId = String(body.userId);
+    const k = key(user.id, otherId), link = db.data.links[k];
     if (!link || link.status !== 'pending' || link.from === user.id) fail(404, 'No request to answer');
     if (body.accept) link.status = 'friends'; else delete db.data.links[k];
-    db.save(); return list(user);
+    db.save(); emitSocial([user.id, otherId]); return list(user);
   }],
-  ['POST', '/friends/remove', ({ user, body }) => { delete db.data.links[key(user.id, String(body.userId))]; db.save(); return list(user); }],
+  ['POST', '/friends/remove', ({ user, body }) => { const otherId = String(body.userId); delete db.data.links[key(user.id, otherId)]; db.save(); emitSocial([user.id, otherId]); return list(user); }],
   // Block, Unblock, and Report (IMPROVE.md Step 5)
   ['POST', '/block', async ({ user, body }) => {
     const targetId = body.userId || (await call('auth', '/lookup?username=' + encodeURIComponent(text(body.username, 20, 'Username')))).id;
@@ -48,11 +50,14 @@ service('social', [
     if (!arr.includes(targetId)) arr.push(targetId);
     delete db.data.links[key(user.id, targetId)];
     db.save();
+    emitSocial([user.id, targetId]);
     return list(user);
   }],
   ['POST', '/unblock', ({ user, body }) => {
-    db.data.blocks[user.id] = (db.data.blocks[user.id] || []).filter(i => i !== String(body.userId));
+    const targetId = String(body.userId);
+    db.data.blocks[user.id] = (db.data.blocks[user.id] || []).filter(i => i !== targetId);
     db.save();
+    emitSocial([user.id, targetId]);
     return list(user);
   }],
   ['POST', '/report', async ({ user, body }) => {

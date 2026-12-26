@@ -8,14 +8,13 @@ interface PeopleAccountViewProps {
 }
 
 export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat }) => {
-  const { user, social, selectGroup, refreshAll, logout, rotateAuthKey, continueWithGoogle, setBackupPassword, notify } = useKin();
+  const { user, social, selectGroup, refreshAll, refreshMe, logout, rotateAuthKey, signInWithSupabaseGoogle, supabaseReady, setBackupPassword, notify } = useKin();
 
   const [friendName, setFriendName] = useState('');
   const [reportUser, setReportUser] = useState('');
   const [reportReason, setReportReason] = useState('');
   const [emailInput, setEmailInput] = useState(user?.email || '');
   const [backupPwInput, setBackupPwInput] = useState('');
-  const [googleEmailInput, setGoogleEmailInput] = useState(user?.googleEmail || '');
   const [freshAuthKey, setFreshAuthKey] = useState<string | null>(null);
   const [verifyCode, setVerifyCode] = useState('');
   const [devCode, setDevCode] = useState<string | null>(null);
@@ -201,6 +200,7 @@ export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat
                   try {
                     await api('/auth/email/verify', 'POST', { code: verifyCode });
                     setVerifyCode('');
+                    await refreshMe();
                     notify('Email verified!');
                   } catch (err) {
                     notify((err as Error).message);
@@ -272,29 +272,20 @@ export const PeopleAccountView: React.FC<PeopleAccountViewProps> = ({ onOpenChat
               </div>
             )}
 
-            <form
-              className="flex gap-2"
-              onSubmit={async e => {
-                e.preventDefault();
+            <button
+              type="button"
+              disabled={!supabaseReady}
+              className="kin-btn-ghost w-full text-xs"
+              onClick={async () => {
                 try {
-                  await continueWithGoogle(googleEmailInput);
+                  await signInWithSupabaseGoogle();
                 } catch (err) {
-                  notify((err as Error).message);
+                  notify((err as Error).message || 'Enable Google OAuth in Supabase Auth settings');
                 }
               }}
             >
-              <input
-                className="kin-input text-xs"
-                type="email"
-                placeholder="Link Google email (name@gmail.com)"
-                value={googleEmailInput}
-                onChange={e => setGoogleEmailInput(e.target.value)}
-                required
-              />
-              <button type="submit" className="kin-btn-ghost shrink-0 text-xs">
-                Link Google
-              </button>
-            </form>
+              {user.googleEmail ? `Google Linked (${user.googleEmail}) · Re-verify via Supabase OAuth` : 'Link Verified Google Account via Supabase OAuth'}
+            </button>
 
             <form
               className="flex gap-2"

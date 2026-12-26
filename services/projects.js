@@ -28,6 +28,37 @@ function safePasscodeMatch(expected, given) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function validHexColor(raw, fallback = '#5267FF') {
+  const s = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+}
+
+function validMeetingUrl(raw, fallback) {
+  const s = String(raw || '').trim().slice(0, 200);
+  if (!s) return fallback;
+  if (/^(https?:\/\/|kin-room:\/\/|kin-call:\/\/)/i.test(s)) return s;
+  fail(400, 'Meeting room URL must start with https://, http://, kin-room://, or kin-call://');
+}
+
+function emitUsers(userIds, event) {
+  const unique = [...new Set((userIds || []).filter(Boolean))];
+  if (!unique.length) return;
+  call('chat', '/internal/emit', { method: 'POST', body: { userIds: unique, event } }).catch(() => {});
+}
+
+function emitProject(p, reason, extra = {}) {
+  emitUsers(p.members.map(m => m.id), { type: 'project-updated', projectId: p.id, reason, ...extra });
+}
+
+function projectView(p, userId) {
+  const mgr = isManager(p, userId);
+  return {
+    ...p,
+    hasPasscode: !!p.clientPasscode,
+    clientPasscode: mgr ? p.clientPasscode : undefined,
+  };
+}
+
 function memberOf(p, userId) {
   return p.members.find(m => m.id === userId) || null;
 }
@@ -150,7 +181,8 @@ service('projects', [
   ['GET', '/', ({ user }) => {
     const projects = Object.values(db.data.projects)
       .filter(p => memberOf(p, user.id))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(p => projectView(p, user.id));
     return { projects };
   }],
 
@@ -158,35 +190,29 @@ service('projects', [
     const title = text(body.title, 80, 'Project title');
     const prefix = title.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3) || 'KIN';
     const clientAccessId = genClientId();
+    const includeStarter = body.includeStarterTasks === true;
     const p = {
       id: id(),
       title,
-      description: String(body.description || 'Collaborative sprint notebook & client delivery workspace.').slice(0, 400),
-      coverColor: String(body.coverColor || '#5267FF').slice(0, 20),
+      description: String(body.description || '').trim().slice(0, 400),
+      coverColor: validHexColor(body.coverColor, '#5267FF'),
       tag: String(body.tag || 'Sprint').slice(0, 30),
       ownerId: user.id,
       clientAccessId,
       clientPasscode: String(body.clientPasscode || '').trim().slice(0, 30) || null,
-      buildStatus: 'Active Sprint · In Progress',
+      buildStatus: 'Active Sprint',
       meetingRoomUrl: `kin-room://${clientAccessId.toLowerCase()}`,
       members: [{ id: user.id, name: user.name, role: 'Project Manager', joinedAt: Date.now() }],
-      tasks: seedStarterTasks(prefix, user.name),
-      updates: [
-        {
-          id: id(),
-          author: user.name,
-          text: `Created ${title} notebook. Share Client Access ID ${clientAccessId} with stakeholders for live progress.`,
-          internalOnly: false,
-          at: Date.now(),
-        },
-      ],
+      tasks: includeStarter ? seedStarterTasks(prefix, user.name) : [],
+      updates: [],
       featureRequests: [],
-      taskSeq: 105,
+      taskSeq: includeStarter ? 105 : 100,
       createdAt: Date.now(),
     };
     db.data.projects[p.id] = p;
     db.save();
-    return p;
+    emitProject(p, 'created');
+    return projectView(p, user.id);
   }],
 
   // Update project metadata / build status / client passcode (Manager only)
@@ -195,13 +221,14 @@ service('projects', [
     if (!isManager(p, user.id)) fail(403, 'Only Project Managers can edit project settings');
     if (body.title !== undefined) p.title = text(body.title, 80, 'Project title');
     if (body.description !== undefined) p.description = String(body.description).slice(0, 400);
-    if (body.coverColor !== undefined) p.coverColor = String(body.coverColor).slice(0, 20);
+    if (body.coverColor !== undefined) p.coverColor = validHexColor(body.coverColor, p.coverColor);
     if (body.tag !== undefined) p.tag = String(body.tag).slice(0, 30);
     if (body.buildStatus !== undefined) p.buildStatus = String(body.buildStatus).slice(0, 100);
     if (body.clientPasscode !== undefined) p.clientPasscode = String(body.clientPasscode || '').trim().slice(0, 30) || null;
-    if (body.meetingRoomUrl !== undefined) p.meetingRoomUrl = String(body.meetingRoomUrl).slice(0, 200);
+    if (body.meetingRoomUrl !== undefined) p.meetingRoomUrl = validMeetingUrl(body.meetingRoomUrl, p.meetingRoomUrl);
     db.save();
-    return p;
+    emitProject(p, 'updated');
+    return projectView(p, user.id);
   }],
 
   // Add a timeline sticky note / team update
@@ -216,14 +243,15 @@ service('projects', [
     };
     p.updates.unshift(note);
     db.save();
-    return p;
+    emitProject(p, 'note');
+    return projectView(p, user.id);
   }],
 
   // Create task inside project (any team member)
   ['POST', '/:pid/tasks', ({ user, params, body }) => {
     const p = requireProject(params.pid, user);
     const prefix = p.title.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 3) || 'KIN';
-    const seq = (p.taskSeq = (p.taskSeq || 105) + 1);
+    const seq = (p.taskSeq = (p.taskSeq || 100) + 1);
     const todayIso = new Date().toISOString().slice(0, 10);
     const dueIso = new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 10);
     const t = {
@@ -240,11 +268,12 @@ service('projects', [
       subtasks: [],
       comments: [],
       internalOnly: !!body.internalOnly,
-      color: String(body.color || '#5267FF').slice(0, 20),
+      color: validHexColor(body.color, '#5267FF'),
     };
     p.tasks.push(t);
     db.save();
-    return { task: t, project: p };
+    emitProject(p, 'task-added');
+    return { task: t, project: projectView(p, user.id) };
   }],
 
   // Update task (status, stage, priority, assignee, dates, subtasks, comments)
@@ -268,7 +297,8 @@ service('projects', [
       t.comments.push({ by: user.name, text: text(body.comment, 800, 'Comment'), at: Date.now() });
     }
     db.save();
-    return { task: t, project: p };
+    emitProject(p, 'task-updated');
+    return { task: t, project: projectView(p, user.id) };
   }],
 
   // Invite collaborator by Unique Username with granular role (Project Manager only)
@@ -299,6 +329,7 @@ service('projects', [
     };
     db.data.invites[inv.id] = inv;
     db.save();
+    emitUsers([target.id, user.id], { type: 'invites-updated', fromUserName: user.name, projectTitle: p.title, role });
     return inv;
   }],
 
@@ -314,18 +345,20 @@ service('projects', [
   }],
 
   ['POST', '/invites/:iid/respond', ({ user, params, body }) => {
-    const inv = db.data.invites[params.iid];
+    const inv = Object.hasOwn(db.data.invites, params.iid) ? db.data.invites[params.iid] : null;
     if (!inv || inv.toUserId !== user.id || inv.status !== 'pending') fail(404, 'Invite not found');
     const accept = !!body.accept;
     inv.status = accept ? 'accepted' : 'declined';
     inv.respondedAt = Date.now();
     if (accept) {
-      const p = db.data.projects[inv.projectId];
+      const p = Object.hasOwn(db.data.projects, inv.projectId) ? db.data.projects[inv.projectId] : null;
       if (p && !memberOf(p, user.id)) {
         p.members.push({ id: user.id, name: user.name, role: inv.role, joinedAt: Date.now() });
+        emitProject(p, 'member-joined');
       }
     }
     db.save();
+    emitUsers([inv.fromUserId, user.id], { type: 'invites-updated' });
     return { ok: true, invite: inv };
   }],
 
@@ -337,7 +370,8 @@ service('projects', [
     if (!m) fail(404, 'Member not found');
     m.role = text(body.role, 40, 'Role');
     db.save();
-    return p;
+    emitProject(p, 'role-updated');
+    return projectView(p, user.id);
   }],
 
   // Manager updates client feature request status (Under Review | Planned | Completed)
@@ -349,26 +383,28 @@ service('projects', [
     if (['Under Review', 'Planned', 'Completed'].includes(body.status)) reqItem.status = body.status;
     if (body.teamReply !== undefined) reqItem.teamReply = String(body.teamReply).slice(0, 500);
     db.save();
-    return { request: reqItem, project: p };
+    emitProject(p, 'request-updated');
+    return { request: reqItem, project: projectView(p, user.id) };
   }],
 
-  // === CLIENT GUEST PORTAL (Public via Client Access ID + optional passcode — NO Auth Key needed) ===
-  ['GET', '/client/:accessId', ({ params, query }) => {
+  // === CLIENT GUEST PORTAL (Public via Client Access ID + optional x-client-passcode header — NO Auth Key needed) ===
+  ['GET', '/client/:accessId', ({ req, params, query }) => {
     const code = String(params.accessId || '').trim().toUpperCase();
     const p = Object.values(db.data.projects).find(x => x.clientAccessId === code);
     if (!p) fail(404, 'Client Project ID not found');
-    const givenPass = String(query.get('passcode') || '').trim();
+    const givenPass = String(req.headers['x-client-passcode'] || query.get('passcode') || '').trim();
     if (p.clientPasscode && !safePasscodeMatch(p.clientPasscode, givenPass)) {
       fail(403, 'Client passcode required or incorrect');
     }
     return clientView(p);
   }],
 
-  ['POST', '/client/:accessId/requests', ({ params, body }) => {
+  ['POST', '/client/:accessId/requests', ({ req, params, body }) => {
     const code = String(params.accessId || '').trim().toUpperCase();
     const p = Object.values(db.data.projects).find(x => x.clientAccessId === code);
     if (!p) fail(404, 'Client Project ID not found');
-    if (p.clientPasscode && !safePasscodeMatch(p.clientPasscode, String(body.passcode || '').trim())) {
+    const givenPass = String(req.headers['x-client-passcode'] || body.passcode || '').trim();
+    if (p.clientPasscode && !safePasscodeMatch(p.clientPasscode, givenPass)) {
       fail(403, 'Client passcode required or incorrect');
     }
     const item = {
@@ -385,6 +421,7 @@ service('projects', [
     };
     p.featureRequests.unshift(item);
     db.save();
+    emitProject(p, 'client-request', { title: item.title, submittedBy: item.submittedBy });
     return { request: item, portal: clientView(p) };
   }],
 ]);

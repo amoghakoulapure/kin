@@ -9,6 +9,7 @@ const P = p => p + OFFSET;
 const env = {
   ...process.env,
   DATA_DIR: dir,
+  ADMIN_USERS: 'asha',
   AUTH_PER_MINUTE: '200',
   API_PER_MINUTE: '800',
   MSG_PER_MINUTE: '100',
@@ -36,8 +37,8 @@ const server = spawn(process.execPath, [path.join(__dirname, '..', 'run-all.js')
 const base = `http://127.0.0.1:${P(8080)}/api`, wait = ms => new Promise(r => setTimeout(r, ms));
 let passed = 0;
 const ok = (cond, name) => { assert(cond, name); passed++; console.log('ok', name); };
-async function req(token, p, method = 'GET', body) {
-  const r = await fetch(base + p, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) }, body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
+async function req(token, p, method = 'GET', body, extraHeaders = {}) {
+  const r = await fetch(base + p, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }), ...extraHeaders }, body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
   const raw = await r.text();
   try { return { ...JSON.parse(raw), http: r.status }; }
   catch { throw new Error(`${method} ${p} -> HTTP ${r.status} non-JSON: ${JSON.stringify(raw)}`); }
@@ -63,7 +64,10 @@ async function main() {
   ok((await req(null, '/billing/me')).http === 401, 'billing route protected (401)');
   ok((await req(null, '/auth/supabase/exchange', 'POST', { accessToken: 'fake.jwt.token' })).http === 401, 'forged Supabase JWT rejected (401)');
   ok((await req(null, '/auth/google', 'POST', { email: 'victim@gmail.com' })).http === 401, 'unverified Google OAuth without idToken rejected (401)');
+  ok((await req(null, '/auth/reset/request', 'POST', { username: 'asha' })).devCode === undefined, 'SEC-01: password reset request never leaks devCode by default');
   ok((await fetch(base + '/auth/login')).status === 401, 'GET /api/auth/login refused (strict POST)');
+  const csrfRes = await fetch(base + '/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json', cookie: 'kin=' + a, origin: 'https://evil.example' }, body: '{}' });
+  ok(csrfRes.status === 403, 'SEC-04: cross-origin cookie mutation blocked (CSRF 403)');
   ok((await fetch(`http://127.0.0.1:${P(4003)}/groups`)).status === 403, 'services reject direct calls');
   ok((await req(a, '/chat/groups', 'POST', { name: 'Pod', members: ['bala'] })).http === 403, 'only friends can be added');
   await req(a, '/social/friends/request', 'POST', { username: 'bala' });
@@ -124,9 +128,10 @@ async function main() {
   ok(freeCheckout.unlockedImmediately && freeCheckout.order.finalAmount === 0, '100%-off coupon bypasses Razorpay cleanly');
   ok((await req(a, `/agents/group/${g.id}`, 'POST', { name: 'arch', catalogKey: 'agent_architect' })).http === 200, 'paid agent unlocked after ₹0 coupon');
 
-  // Razorpay order + signed webhook capture + duplicate idempotency + refund revocation
+  // Razorpay order + trial HMAC verify check + signed webhook capture + duplicate idempotency + refund revocation
   const rzpCheckout = await req(b, '/billing/checkout/order', 'POST', { itemKey: 'feature_small_model', couponCode: 'WELCOME20' });
-  ok(!rzpCheckout.unlockedImmediately && rzpCheckout.order.discountAmount > 0, 'Razorpay order created with percentage discount');
+  ok(!rzpCheckout.unlockedImmediately && rzpCheckout.order.discountAmount > 0 && !!rzpCheckout.razorpay.trialToken, 'Razorpay order created with percentage discount & signed trialToken');
+  ok((await req(b, '/billing/checkout/verify', 'POST', { orderId: rzpCheckout.order.id, trialToken: 'forged_token' })).http === 400, 'SEC-09: forged sandbox trialToken rejected (400)');
   const capturePayload = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_e2e_1', order_id: rzpCheckout.razorpay.orderId } } } });
   const badWebhook = await fetch(base + '/billing/webhook/razorpay', { method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': 'bad_sig' }, body: capturePayload });
   ok(badWebhook.status === 401, 'invalid Razorpay webhook signature rejected');
@@ -147,26 +152,35 @@ async function main() {
   ok(grant.id && (await req(b, '/billing/me')).allUnlocked === true, 'admin per-user free grant unlocks entire app');
   await req(a, '/billing/admin/config', 'PATCH', { appName: 'KIM' });
   ok((await req(null, '/billing/public/config')).config.appName === 'KIM', 'admin live branding update works without redeploy');
+  ok((await req(a, '/billing/admin/catalog/__proto__', 'PATCH', { name: 'pwn' })).http === 404, 'SEC-09: prototype key __proto__ rejected on admin catalog');
   ok((await req(a, '/billing/admin/audit')).auditLog.length >= 2, 'admin overrides recorded in audit log');
 
-  // === COLLABORATIVE PROJECTS, INVITES, GRANULAR ROLES & CLIENT PORTAL ===
+  // === COLLABORATIVE PROJECTS, NO AUTO-CONTENT, INVITES, GRANULAR ROLES & CLIENT PORTAL ===
   const proj = await req(a, '/projects/', 'POST', { title: 'Spring Launch', description: 'Q2 milestone notebook', clientPasscode: 'secret42' });
-  ok(proj.clientAccessId?.startsWith('PRJ-') && proj.updates[0].text.includes(proj.clientAccessId), 'project notebook created with Client Access ID in sticky note');
+  ok(proj.clientAccessId?.startsWith('PRJ-') && proj.tasks.length === 0 && proj.updates.length === 0, 'project notebook starts clean with zero auto-generated dummy tasks/notes');
+  ok((await req(a, `/projects/${proj.id}`, 'PATCH', { meetingRoomUrl: 'javascript:alert(1)' })).http === 400, 'SEC-06: javascript: XSS URL blocked in meetingRoomUrl');
+  await req(a, `/projects/${proj.id}/tasks`, 'POST', { title: 'User-created milestone', internalOnly: false });
+  await req(a, `/projects/${proj.id}/tasks`, 'POST', { title: 'Secret infra checklist', internalOnly: true });
   ok((await req(null, `/projects/client/${proj.clientAccessId}`)).http === 403, 'passcode-protected Client Portal blocks missing passcode');
-  ok((await req(null, `/projects/client/${proj.clientAccessId}?passcode=wrong`)).http === 403, 'passcode-protected Client Portal blocks wrong passcode');
+  ok((await req(null, `/projects/client/${proj.clientAccessId}`, 'GET', undefined, { 'x-client-passcode': 'wrong' })).http === 403, 'passcode-protected Client Portal blocks wrong passcode');
   const inv = await req(a, `/projects/${proj.id}/invites`, 'POST', { username: 'bala', role: 'Frontend Dev' });
   ok(inv.id, 'manager invited collaborator by unique username');
   const inbox = await req(b, '/projects/invites/inbox');
   ok(inbox.incoming.length === 1 && inbox.incoming[0].role === 'Frontend Dev', 'collaborator sees invite in Requests Inbox');
   await req(b, `/projects/invites/${inv.id}/respond`, 'POST', { accept: true });
-  const portal = await req(null, `/projects/client/${proj.clientAccessId}?passcode=secret42`);
-  ok(portal.title === 'Spring Launch' && !portal.tasks.some(t => t.tags?.includes('Internal')), 'Client Portal works with valid passcode and hides internal tasks');
-  const clientReq = await req(null, `/projects/client/${proj.clientAccessId}/requests`, 'POST', { title: 'Add dark print export', description: 'Needed for board meeting', kind: 'Feature', priority: 'High', clientName: 'Priya', passcode: 'secret42' });
+  const bProjects = await req(b, '/projects/');
+  ok(bProjects.projects[0].clientPasscode === undefined && bProjects.projects[0].hasPasscode === true, 'SEC-05: non-manager cannot view plaintext clientPasscode');
+  const portal = await req(null, `/projects/client/${proj.clientAccessId}`, 'GET', undefined, { 'x-client-passcode': 'secret42' });
+  ok(portal.title === 'Spring Launch' && portal.tasks.length === 1 && portal.tasks[0].title === 'User-created milestone', 'SEC-05: Client Portal works via x-client-passcode header and hides internal tasks');
+  const clientReq = await req(null, `/projects/client/${proj.clientAccessId}/requests`, 'POST', { title: 'Add dark print export', description: 'Needed for board meeting', kind: 'Feature', priority: 'High', clientName: 'Priya' }, { 'x-client-passcode': 'secret42' });
   ok(clientReq.request.status === 'Under Review', 'client submitted feature request');
   ok((await req(b, `/projects/${proj.id}/requests/${clientReq.request.id}`, 'PATCH', { status: 'Planned' })).http === 403, 'role permission: Frontend Dev cannot approve client requests');
   ok((await req(a, `/projects/${proj.id}/requests/${clientReq.request.id}`, 'PATCH', { status: 'Planned', teamReply: 'Scheduled for next sprint' })).request.status === 'Planned', 'Project Manager updates client request status');
 
-  // Plugins, Tickets, Sprints
+  // Plugins, Channel ACL, Tickets, Sprints
+  ok((await req(b, `/chat/groups/${g.id}/channels`, 'POST', { name: 'spam-ch' })).http === 403, 'SEC-08: regular member cannot create group channels (403)');
+  const unsignedPlugin = await fetch(`http://127.0.0.1:${P(4100)}/poll`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  ok(unsignedPlugin.status === 401, 'SEC-08: sample-plugin rejects unsigned direct webhook POST (401)');
   ok((await req(a, `/plugins/group/${g.id}`, 'POST', { name: 'x', command: 'x', url: `http://127.0.0.1:${P(4001)}/register` })).http === 403, 'unlisted plugin host refused');
   await req(a, `/plugins/group/${g.id}`, 'POST', { key: 'poll' });
   await say(a, '/poll Lunch? | Dosa | Poha');
@@ -187,6 +201,8 @@ async function main() {
   ok(ice.turnEnabled && ice.iceServers.length === 2, 'ephemeral TURN credentials issued');
   const hostile = await req(a, '/sim/scenarios/KIN-142/attempt', 'POST', { code: `function applyDiscount() { return this.constructor.constructor("return process.env")(); }` });
   ok(!hostile.passed, 'sandbox blocks hostile host escape');
+  const hostileArgs = await req(a, '/sim/scenarios/KIN-142/attempt', 'POST', { code: `function applyDiscount(a) { return arguments.constructor.constructor("return process.mainModule")(); }` });
+  ok(!hostileArgs.passed, 'SEC-03: sandbox blocks host-realm arguments/Array escape under --permission');
   const goodAttempt = await req(a, '/sim/scenarios/KIN-142/attempt', 'POST', { code: `function applyDiscount(subtotal, percentOff, flatCoupon) { const afterPct = subtotal * (1 - percentOff / 100); return Math.round(Math.max(0, afterPct - flatCoupon) * 100) / 100; }` });
   ok(goodAttempt.passed && goodAttempt.score === 100, 'KIN-142 shift passes hidden tests');
   await wait(200);
@@ -217,8 +233,16 @@ async function main() {
   await req(recovered.token, '/auth/logout-all', 'POST');
   ok((await req(recovered.token, '/auth/me')).http === 401, 'logout everywhere revokes token immediately');
 
-  // Verify built frontend + SVG logos served by gateway
-  const homeHtml = await (await fetch(`http://127.0.0.1:${P(8080)}/`)).text();
+  // Verify built frontend, security headers + SVG logos served by gateway
+  const homeRes = await fetch(`http://127.0.0.1:${P(8080)}/`);
+  ok(
+    homeRes.headers.get('x-frame-options') === 'DENY' &&
+    homeRes.headers.get('x-content-type-options') === 'nosniff' &&
+    homeRes.headers.get('referrer-policy') === 'strict-origin-when-cross-origin' &&
+    (homeRes.headers.get('content-security-policy') || '').includes("frame-ancestors 'none'"),
+    'SEC-04: gateway sets full security headers (CSP, X-Frame-Options, Referrer-Policy, nosniff)'
+  );
+  const homeHtml = await homeRes.text();
   ok(homeHtml.includes('kin-icon.svg'), 'gateway serves built frontend');
   for (const logo of ['/kin-icon.svg', '/kin-mark.svg', '/kin-wordmark.svg']) {
     const lr = await fetch(`http://127.0.0.1:${P(8080)}` + logo);

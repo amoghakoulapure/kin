@@ -51,6 +51,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
     razorpayOrderId: string;
     amount: number;
     currency: string;
+    trialToken?: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -92,7 +93,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
       const res = await api<{
         unlockedImmediately: boolean;
         order: { id: string; finalAmount: number; currency: string };
-        razorpay?: { keyId: string; orderId: string; amount: number; currency: string; mode: 'live' | 'sandbox'; name: string; description: string };
+        razorpay?: { keyId: string; orderId: string; amount: number; currency: string; mode: 'live' | 'sandbox'; trialToken?: string; name: string; description: string };
       }>('/billing/checkout/order', 'POST', {
         itemKey: item.key,
         currency: config.currency,
@@ -134,6 +135,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
         razorpayOrderId: res.razorpay?.orderId || res.order.id,
         amount: res.order.finalAmount,
         currency: res.order.currency,
+        trialToken: res.razorpay?.trialToken,
       });
     } catch (err) {
       notify((err as Error).message);
@@ -151,6 +153,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
         razorpay_order_id: pendingSandboxOrder.razorpayOrderId,
         razorpay_payment_id: 'pay_sandbox_' + Date.now(),
         razorpay_signature: 'sandbox_verified',
+        trialToken: pendingSandboxOrder.trialToken,
       });
       await onUnlocked();
       notify(`Razorpay payment verified! ${item.name} unlocked.`);

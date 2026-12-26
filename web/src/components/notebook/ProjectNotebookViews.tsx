@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   CheckCircle2,
@@ -90,6 +90,10 @@ export const ProjectNotebookViews: React.FC<ProjectNotebookViewsProps> = ({
   const [stickyText, setStickyText] = useState('');
   const [passcodeInput, setPasscodeInput] = useState(project.clientPasscode || '');
   const [showPipelineSummary, setShowPipelineSummary] = useState(false);
+
+  useEffect(() => {
+    setPasscodeInput(project.clientPasscode || '');
+  }, [project.id, project.clientPasscode]);
 
   const myMember = project.members.find(m => m.id === currentUserId);
   const isManager = project.ownerId === currentUserId || myMember?.role === 'Project Manager';
@@ -381,42 +385,72 @@ export const ProjectNotebookViews: React.FC<ProjectNotebookViewsProps> = ({
           </div>
 
           <div className="relative overflow-x-auto p-4">
-            <div className="min-w-[680px] space-y-2.5">
-              {/* Day Header Row */}
-              <div className="grid grid-cols-12 border-b border-[#EFECE4] pb-2 font-mono text-[10.5px] text-[#6B7280]">
-                <div className="col-span-4 font-semibold text-[#17191E]">Milestone / Task</div>
-                {['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5', 'Day 6', 'Day 7', 'Day 8'].map(d => (
-                  <div key={d} className="text-center">{d}</div>
-                ))}
+            {project.tasks.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[#6B7280]">
+                No tasks in this notebook yet. Use the <strong>+ Add task</strong> bar above to create your first milestone.
               </div>
-
-              {project.tasks.map((t, idx) => {
-                const startCol = (idx % 4) + 1;
-                const spanCols = Math.min(8 - startCol + 1, t.status === 'done' ? 3 : 4);
+            ) : (
+            <div className="min-w-[680px] space-y-2.5">
+              {/* Day Header Row anchored to today */}
+              {(() => {
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                const days = Array.from({ length: 8 }, (_, i) => {
+                  const d = new Date(today.getTime() + i * 864e5);
+                  return {
+                    iso: d.toISOString().slice(0, 10),
+                    label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+                  };
+                });
+                const parseDayOffset = (iso: string) => {
+                  const parsed = new Date(iso + 'T00:00:00');
+                  if (Number.isNaN(parsed.getTime())) return 0;
+                  return Math.round((parsed.getTime() - today.getTime()) / 864e5);
+                };
                 const barColors = ['#A855F7', '#F97316', '#0EA5E9', '#FACC15', '#10B981', '#5267FF'];
-                const barBg = barColors[idx % barColors.length];
                 return (
-                  <div key={t.id} className="grid grid-cols-12 items-center gap-1 py-1.5 border-b border-[#F7F6F2]">
-                    <div className="col-span-4 pr-3 flex items-center gap-2 min-w-0">
-                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: barBg }} />
-                      <span className="truncate text-xs font-medium text-[#17191E]">{t.title}</span>
+                  <>
+                    <div className="grid grid-cols-12 border-b border-[#EFECE4] pb-2 font-mono text-[10.5px] text-[#6B7280]">
+                      <div className="col-span-4 font-semibold text-[#17191E]">Milestone / Task</div>
+                      {days.map(d => (
+                        <div key={d.iso} className="text-center">{d.label}</div>
+                      ))}
                     </div>
-                    <div className="col-span-8 grid grid-cols-8 items-center">
-                      <div
-                        style={{
-                          gridColumn: `${startCol} / span ${spanCols}`,
-                          backgroundColor: barBg,
-                        }}
-                        className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-medium text-white shadow-xs"
-                      >
-                        <span className="truncate font-mono">{t.key}</span>
-                        <span className="ml-2 rounded-full bg-black/20 px-1.5 text-[10px]">@{t.assignee}</span>
-                      </div>
-                    </div>
-                  </div>
+
+                    {project.tasks.map((t, idx) => {
+                      const rawStart = parseDayOffset(t.startDate);
+                      const rawEnd = Math.max(rawStart, parseDayOffset(t.dueDate));
+                      const startCol = Math.max(1, Math.min(8, rawStart + 1));
+                      const endCol = Math.max(startCol, Math.min(8, rawEnd + 1));
+                      const spanCols = Math.max(1, endCol - startCol + 1);
+                      const barBg = barColors[idx % barColors.length];
+                      return (
+                        <div key={t.id} className="grid grid-cols-12 items-center gap-1 py-1.5 border-b border-[#F7F6F2]">
+                          <div className="col-span-4 pr-3 flex items-center gap-2 min-w-0">
+                            <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: barBg }} />
+                            <span className="truncate text-xs font-medium text-[#17191E]">{t.title}</span>
+                          </div>
+                          <div className="col-span-8 grid grid-cols-8 items-center">
+                            <div
+                              style={{
+                                gridColumn: `${startCol} / span ${spanCols}`,
+                                backgroundColor: barBg,
+                              }}
+                              className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-medium text-white shadow-xs"
+                              title={`${t.startDate} → ${t.dueDate}`}
+                            >
+                              <span className="truncate font-mono">{t.key}</span>
+                              <span className="ml-2 rounded-full bg-black/20 px-1.5 text-[10px]">@{t.assignee}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
                 );
-              })}
+              })()}
             </div>
+            )}
 
             {/* AI Pipeline Summary Floating Card (ClickUp Reference Image 2) */}
             {showPipelineSummary && hasGanttAi && (
@@ -459,7 +493,14 @@ export const ProjectNotebookViews: React.FC<ProjectNotebookViewsProps> = ({
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
               {['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((day, dIdx) => {
-                const dayTasks = project.tasks.filter((_, idx) => idx % 5 === dIdx);
+                const targetWeekday = dIdx + 1; // 1 = Mon .. 5 = Fri
+                const dayTasks = project.tasks.filter(t => {
+                  const parsed = new Date((t.dueDate || '') + 'T00:00:00');
+                  if (Number.isNaN(parsed.getTime())) return dIdx === 0;
+                  const wd = parsed.getDay(); // 0 Sun .. 6 Sat
+                  const mapped = wd === 0 ? 1 : wd === 6 ? 5 : wd;
+                  return mapped === targetWeekday;
+                });
                 const blockStyles = [
                   'border-l-purple-500 bg-purple-50 text-purple-950',
                   'border-l-sky-500 bg-sky-50 text-sky-950',
@@ -472,16 +513,20 @@ export const ProjectNotebookViews: React.FC<ProjectNotebookViewsProps> = ({
                       <span className="text-xs font-bold text-[#17191E]">{day}</span>
                       <span className="font-mono text-[10px] text-[#6B7280]">{dayTasks.length} item(s)</span>
                     </div>
-                    {dayTasks.map((t, i) => (
-                      <div
-                        key={t.id}
-                        className={`rounded-md border-l-4 p-2 text-xs ${blockStyles[(dIdx + i) % blockStyles.length]}`}
-                      >
-                        <div className="font-mono text-[10px] opacity-75">{t.key} · {t.dueDate}</div>
-                        <div className="font-semibold leading-snug mt-0.5">{t.title}</div>
-                        <div className="mt-1 font-mono text-[10px]">@{t.assignee}</div>
-                      </div>
-                    ))}
+                    {dayTasks.length === 0 ? (
+                      <div className="py-6 text-center text-[11px] italic text-[#9CA3AF]">No due tasks</div>
+                    ) : (
+                      dayTasks.map((t, i) => (
+                        <div
+                          key={t.id}
+                          className={`rounded-md border-l-4 p-2 text-xs ${blockStyles[(dIdx + i) % blockStyles.length]}`}
+                        >
+                          <div className="font-mono text-[10px] opacity-75">{t.key} · {t.dueDate}</div>
+                          <div className="font-semibold leading-snug mt-0.5">{t.title}</div>
+                          <div className="mt-1 font-mono text-[10px]">@{t.assignee}</div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 );
               })}

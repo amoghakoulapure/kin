@@ -41,7 +41,7 @@ function runInSandbox(code, fnName, tests) {
   return new Promise(resolve => {
     const child = execFile(
       process.execPath,
-      ['--max-old-space-size=64', '--disallow-code-generation-from-strings', RUNNER],
+      ['--permission', `--allow-fs-read=${RUNNER}`, '--max-old-space-size=64', '--disallow-code-generation-from-strings', RUNNER],
       { timeout: 1500, maxBuffer: 256 * 1024, env: {} },
       (err, stdout) => {
         if (err) {

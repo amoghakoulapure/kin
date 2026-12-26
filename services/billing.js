@@ -1,7 +1,7 @@
 'use strict';
 // Monetization, Razorpay Payments, Coupon Engine, Entitlements & Admin Customization Service (Port 4010)
 const crypto = require('crypto');
-const { service, store, id, fail, call, text, getSupabaseConfig, getSupabaseAuthConfig } = require('../lib/common');
+const { service, store, id, fail, call, text, need, getSupabaseConfig, getSupabaseAuthConfig } = require('../lib/common');
 
 const DEFAULT_CATALOG = {
   pro_suite: {
@@ -195,7 +195,18 @@ const RZP_MODE_ENV = (process.env.RAZORPAY_MODE || '').toLowerCase();
 const RZP_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
 const RZP_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
 const RZP_IS_LIVE = RZP_MODE_ENV !== 'trial' && !!RZP_KEY_ID && !!RZP_KEY_SECRET;
-const RZP_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'kin_dev_webhook_secret_12345';
+const RZP_WEBHOOK_SECRET = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+
+const signTrialOrder = (orderId, rzpOrderId) =>
+  crypto.createHmac('sha256', need('TOKEN_SECRET')).update(`trial:${orderId}:${rzpOrderId}`).digest('hex');
+
+const emitBillingUser = (userId, reason) => {
+  if (!userId) return;
+  call('chat', '/internal/emit', { method: 'POST', body: { userIds: [userId], event: { type: 'billing-updated', reason } } }).catch(() => {});
+};
+const broadcastBilling = reason => {
+  call('chat', '/internal/broadcast', { method: 'POST', body: { event: { type: 'billing-updated', reason } } }).catch(() => {});
+};
 
 function audit(actor, action, target, details = {}) {
   db.data.auditLog.unshift({
@@ -522,6 +533,7 @@ service('billing', [
         amount: amountMinor,
         currency: cur,
         mode: rzpOrder.mode,
+        trialToken: RZP_IS_LIVE ? undefined : signTrialOrder(order.id, rzpOrder.id),
         name: db.data.config.appName,
         description: item.name,
       },
@@ -545,25 +557,35 @@ service('billing', [
       if (givenSig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(givenSig), Buffer.from(expected))) {
         fail(400, 'Invalid Razorpay payment signature');
       }
+    } else {
+      const expectedTrial = signTrialOrder(order.id, order.razorpayOrderId);
+      const givenTrial = String(body.trialToken || '');
+      if (!givenTrial || givenTrial.length !== expectedTrial.length || !crypto.timingSafeEqual(Buffer.from(givenTrial), Buffer.from(expectedTrial))) {
+        fail(400, 'Invalid sandbox checkout verification token');
+      }
     }
 
     order.status = 'paid';
     order.razorpayPaymentId = rzpPaymentId;
     order.updatedAt = Date.now();
-    if (order.couponCode && db.data.coupons[order.couponCode]) {
+    if (order.couponCode && Object.hasOwn(db.data.coupons, order.couponCode)) {
       consumeCoupon(db.data.coupons[order.couponCode], user.id);
     }
-    const item = db.data.catalog[order.itemKey];
+    const item = Object.hasOwn(db.data.catalog, order.itemKey) ? db.data.catalog[order.itemKey] : null;
     const expiresAt = item?.billingMode === 'subscription' && item.intervalDays
       ? Date.now() + item.intervalDays * 864e5
       : null;
     const ent = grantEntitlement({ userId: user.id, itemKey: order.itemKey, source: 'razorpay', orderId: order.id, expiresAt });
     db.save();
+    emitBillingUser(user.id, 'checkout');
     return { ok: true, order, entitlement: ent };
   }],
 
   // Razorpay Webhook: strictly verifies x-razorpay-signature over raw body, idempotent event deduplication, handles capture/fail/refund/chargeback
   ['POST', '/webhook/razorpay', ({ req, body, rawBody }) => {
+    if (!RZP_WEBHOOK_SECRET || RZP_WEBHOOK_SECRET.length < 16) {
+      fail(503, 'Razorpay webhook secret is not configured on the server');
+    }
     const givenSig = String(req.headers['x-razorpay-signature'] || '');
     const expectedSig = crypto.createHmac('sha256', RZP_WEBHOOK_SECRET).update(rawBody).digest('hex');
     if (!givenSig || givenSig.length !== expectedSig.length || !crypto.timingSafeEqual(Buffer.from(givenSig), Buffer.from(expectedSig))) {
@@ -614,6 +636,7 @@ service('billing', [
 
     db.data.processedEvents[eventId] = { event, orderId: order?.id || null, at: Date.now() };
     db.save();
+    if (order?.userId) emitBillingUser(order.userId, event);
     return { ok: true, duplicate: false, event, eventId, orderStatus: order?.status || null };
   }],
 
@@ -677,16 +700,18 @@ service('billing', [
     db.data.grants[g.id] = g;
     audit(user, 'grant.create', `${targetType}:${targetValue}`, { itemKey, expiresAt, note: g.note });
     db.save();
+    broadcastBilling('grant');
     return g;
   }],
 
   ['DELETE', '/admin/grants/:gid', ({ user, params }) => {
     requireAdmin(user);
-    const g = db.data.grants[params.gid];
+    const g = Object.hasOwn(db.data.grants, params.gid) ? db.data.grants[params.gid] : null;
     if (!g) fail(404, 'Grant not found');
     g.revokedAt = Date.now();
     audit(user, 'grant.revoke', `${g.targetType}:${g.targetValue}`, { grantId: g.id, itemKey: g.itemKey });
     db.save();
+    broadcastBilling('grant-revoke');
     return { ok: true, grant: g };
   }],
 
@@ -694,6 +719,7 @@ service('billing', [
   ['POST', '/admin/catalog', ({ user, body }) => {
     requireAdmin(user);
     const key = text(body.key, 50, 'Catalog key').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) fail(400, 'Invalid catalog key');
     const item = {
       key,
       kind: ['agent', 'feature', 'bundle'].includes(body.kind) ? body.kind : 'feature',
@@ -711,12 +737,13 @@ service('billing', [
     db.data.catalog[key] = item;
     audit(user, 'catalog.upsert', key, { name: item.name, priceInr: item.priceInr, visible: item.visible });
     db.save();
+    broadcastBilling('catalog');
     return item;
   }],
 
   ['PATCH', '/admin/catalog/:key', ({ user, params, body }) => {
     requireAdmin(user);
-    const item = db.data.catalog[params.key];
+    const item = Object.hasOwn(db.data.catalog, params.key) ? db.data.catalog[params.key] : null;
     if (!item) fail(404, 'Catalog item not found');
     if (body.name !== undefined) item.name = text(body.name, 80, 'Name');
     if (body.description !== undefined) item.description = String(body.description).slice(0, 300);
@@ -728,6 +755,7 @@ service('billing', [
     if (body.active !== undefined) item.active = !!body.active;
     audit(user, 'catalog.update', item.key, body);
     db.save();
+    broadcastBilling('catalog');
     return item;
   }],
 
@@ -735,8 +763,10 @@ service('billing', [
   ['POST', '/admin/coupons', ({ user, body }) => {
     requireAdmin(user);
     const code = text(body.code, 32, 'Coupon code').toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!code || ['__PROTO__', 'CONSTRUCTOR', 'PROTOTYPE'].includes(code)) fail(400, 'Invalid coupon code');
     const type = ['percent', 'flat', 'trial', 'free100'].includes(body.type) ? body.type : 'percent';
     const expiresDays = Number(body.expiresDays || 30);
+    const existing = Object.hasOwn(db.data.coupons, code) ? db.data.coupons[code] : null;
     const c = {
       code,
       type,
@@ -747,8 +777,8 @@ service('billing', [
       expiresAt: body.expiresAt ? Number(body.expiresAt) : Date.now() + expiresDays * 864e5,
       eligibleItems: Array.isArray(body.eligibleItems) && body.eligibleItems.length ? body.eligibleItems : ['*'],
       paused: !!body.paused,
-      redemptions: db.data.coupons[code]?.redemptions || 0,
-      byUser: db.data.coupons[code]?.byUser || {},
+      redemptions: existing?.redemptions || 0,
+      byUser: existing?.byUser || {},
     };
     db.data.coupons[code] = c;
     audit(user, 'coupon.upsert', code, { type, value: c.value, globalLimit: c.globalLimit });
@@ -759,7 +789,7 @@ service('billing', [
   ['PATCH', '/admin/coupons/:code', ({ user, params, body }) => {
     requireAdmin(user);
     const code = params.code.toUpperCase();
-    const c = db.data.coupons[code];
+    const c = Object.hasOwn(db.data.coupons, code) ? db.data.coupons[code] : null;
     if (!c) fail(404, 'Coupon not found');
     if (body.paused !== undefined) c.paused = !!body.paused;
     if (body.globalLimit !== undefined) c.globalLimit = Math.max(0, Number(body.globalLimit) || 0);
@@ -783,6 +813,7 @@ service('billing', [
     if (body.paywallCopy !== undefined) cfg.paywallCopy = String(body.paywallCopy).slice(0, 300);
     audit(user, 'config.update', 'global', body);
     db.save();
+    broadcastBilling('config');
     return cfg;
   }],
 

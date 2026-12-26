@@ -16,22 +16,31 @@ const save = x => (db.save(), x);
 function recordEvidence(userId, userName, payload) {
   call('dossier', '/internal/record', { method: 'POST', body: { userId, userName, ...payload } }).catch(() => {});
 }
+const emitGroupWork = (members, groupId) => {
+  if (!members?.length) return;
+  call('chat', '/internal/emit', { method: 'POST', body: { userIds: members, event: { type: 'work-updated', groupId } } }).catch(() => {});
+};
+const broadcastWork = () => {
+  call('chat', '/internal/broadcast', { method: 'POST', body: { event: { type: 'work-updated' } } }).catch(() => {});
+};
 
 service('work', [
   ['GET', '/group/:gid/tickets', async ({ user, params }) => { await group(params.gid, user); return { tickets: Object.values(db.data.tickets).filter(t => t.groupId === params.gid) }; }],
   ['POST', '/group/:gid/tickets', async ({ user, params, body }) => {
-    await group(params.gid, user);
+    const g = await group(params.gid, user);
     const t = { id: id(), groupId: params.gid, title: text(body.title, 120, 'Title'), status: 'todo', assignee: user.name, comments: [], subtasks: [] };
-    db.data.tickets[t.id] = t; return save(t);
+    db.data.tickets[t.id] = t; save(t); emitGroupWork(g.members, params.gid); return t;
   }],
   ['PATCH', '/tickets/:tid', async ({ user, params, body }) => {
     const t = await ticket(params.tid, user);
+    const g = await group(t.groupId, user);
     const prev = t.status;
     if (['todo', 'doing', 'done'].includes(body.status)) t.status = body.status;
     if (body.comment) t.comments.push({ by: user.name, text: text(body.comment, 1000, 'Comment'), at: Date.now() });
     if (body.subtask) t.subtasks.push({ text: text(body.subtask, 120, 'Subtask'), done: false });
     if (Number.isInteger(body.toggle) && t.subtasks[body.toggle]) t.subtasks[body.toggle].done = !t.subtasks[body.toggle].done;
     save(t);
+    emitGroupWork(g.members, t.groupId);
     if (prev !== 'done' && t.status === 'done') {
       recordEvidence(user.id, user.name, {
         source: 'ticket',
@@ -46,7 +55,7 @@ service('work', [
   ['GET', '/sprints', ({ user }) => ({ sprints: Object.values(db.data.sprints).map(s => sprintView(s, user)) })],
   ['POST', '/sprints', ({ user, body }) => {
     const s = { id: id(), ownerId: user.id, owner: user.name, title: text(body.title, 100, 'Title'), brief: text(body.brief, 1000, 'Brief'), stipend: Math.max(0, Math.min(1e6, Number(body.stipend) || 0)), status: 'open', applicants: [] };
-    db.data.sprints[s.id] = s; return sprintView(save(s), user);
+    db.data.sprints[s.id] = s; save(s); broadcastWork(); return sprintView(s, user);
   }],
   ['POST', '/sprints/:sid/:action', ({ user, params, body }) => {
     const s = get('sprints', params.sid, 'Sprint'), isOwner = s.ownerId === user.id, is = st => s.status === st || fail(409, 'Not possible while the sprint is ' + s.status);
@@ -67,7 +76,7 @@ service('work', [
       }
     }
     else fail(404, 'Unknown action');
-    return sprintView(save(s), user);
+    save(s); broadcastWork(); return sprintView(s, user);
   }],
   // Pods: skill check, 3-stranger matching, shared board (IMPROVE.md Step 10)
   ['GET', '/pods', ({ user }) => {

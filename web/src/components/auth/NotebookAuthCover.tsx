@@ -3,7 +3,6 @@ import {
   ArrowRight,
   BookOpen,
   Briefcase,
-  Check,
   ClipboardPaste,
   Copy,
   Download,
@@ -42,7 +41,6 @@ export const NotebookAuthCover: React.FC<NotebookAuthCoverProps> = ({
     signUpWithSupabase,
     signInWithSupabaseMagicLink,
     signInWithSupabaseGoogle,
-    continueWithGoogle,
     recoverAuthKey,
     supabaseReady,
     notify,
@@ -71,10 +69,6 @@ export const NotebookAuthCover: React.FC<NotebookAuthCoverProps> = ({
   const [claimEmail, setClaimEmail] = useState('');
   const [claimBackupPw, setClaimBackupPw] = useState('');
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
-
-  // Google OAuth quick modal
-  const [showGoogleModal, setShowGoogleModal] = useState(false);
-  const [googleEmail, setGoogleEmail] = useState('');
 
   // Emergency Recovery ("Lost / Missing Auth Key?") modal — never displays backup pw on main login screen
   const [showRecovery, setShowRecovery] = useState(false);
@@ -366,16 +360,13 @@ export const NotebookAuthCover: React.FC<NotebookAuthCoverProps> = ({
 
                       <button
                         type="button"
+                        disabled={!supabaseReady}
                         onClick={async () => {
-                          if (supabaseReady) {
-                            try {
-                              await signInWithSupabaseGoogle();
-                              return;
-                            } catch {
-                              // Fall back to local Google linking modal if Google provider isn't toggled on in Supabase yet
-                            }
+                          try {
+                            await signInWithSupabaseGoogle();
+                          } catch (err) {
+                            notify((err as Error).message || 'Enable Google provider in Supabase Auth dashboard');
                           }
-                          setShowGoogleModal(true);
                         }}
                         className="kin-btn-ghost w-full py-2 text-xs font-semibold"
                       >
@@ -494,7 +485,14 @@ export const NotebookAuthCover: React.FC<NotebookAuthCoverProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setShowGoogleModal(true)}
+                        disabled={!supabaseReady}
+                        onClick={async () => {
+                          try {
+                            await signInWithSupabaseGoogle();
+                          } catch (err) {
+                            notify((err as Error).message || 'Enable Google provider in Supabase Auth dashboard');
+                          }
+                        }}
                         className="kin-btn-ghost w-full py-2 text-xs font-semibold"
                       >
                         <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -685,45 +683,6 @@ export const NotebookAuthCover: React.FC<NotebookAuthCoverProps> = ({
           </div>
         </section>
       </main>
-
-      {/* Google OAuth Modal */}
-      {showGoogleModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs" onClick={() => setShowGoogleModal(false)}>
-          <form
-            className="notebook-sheet w-full max-w-md p-6 space-y-4"
-            onClick={e => e.stopPropagation()}
-            onSubmit={async e => {
-              e.preventDefault();
-              try {
-                const res = await continueWithGoogle(googleEmail);
-                if (res.authKey) onIssuedKey?.(res.authKey);
-                setShowGoogleModal(false);
-              } catch (err) {
-                notify((err as Error).message);
-              }
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Continue with Google</h2>
-              <button type="button" onClick={() => setShowGoogleModal(false)}><X className="h-4 w-4" /></button>
-            </div>
-            <p className="text-xs text-[#555D70]">
-              Sign in or link your Google account seamlessly. In production with <code className="font-mono">GOOGLE_CLIENT_ID</code> set, Google ID tokens are verified server-side.
-            </p>
-            <input
-              className="kin-input"
-              type="email"
-              placeholder="name@gmail.com"
-              value={googleEmail}
-              onChange={e => setGoogleEmail(e.target.value)}
-              required
-            />
-            <button type="submit" className="kin-btn-primary w-full">
-              <Check className="h-4 w-4" /> Authorize Google Account
-            </button>
-          </form>
-        </div>
-      )}
 
       {/* Emergency Recovery Modal ("Lost / Missing Auth Key?") */}
       {showRecovery && (

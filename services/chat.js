@@ -4,6 +4,7 @@ const db = store('chat', { groups: {}, messages: {} });
 const streams = new Map(); // userId -> Set of open event streams
 
 const emit = (userIds, event) => userIds.forEach(u => streams.get(u)?.forEach(res => res.write(`data: ${JSON.stringify(event)}\n\n`)));
+const broadcast = event => streams.forEach(set => set.forEach(res => res.write(`data: ${JSON.stringify(event)}\n\n`)));
 const group = (gid, user) => {
   const g = Object.hasOwn(db.data.groups, gid) ? db.data.groups[gid] : null;
   if (!g || !g.members.includes(user.id)) fail(404, 'Group not found');
@@ -120,11 +121,17 @@ service('chat', [
   ['POST', '/groups/:gid/leave', ({ user, params }) => {
     const g = group(params.gid, user);
     g.members = g.members.filter(m => m !== user.id);
-    if (g.owner === user.id) g.owner = g.members[0];
+    if (g.members.length === 0) {
+      delete db.data.groups[g.id];
+    } else if (g.owner === user.id) {
+      g.owner = g.members[0];
+    }
     db.save(); emit([...g.members, user.id], { type: 'groups' }); return { ok: true };
   }],
   ['POST', '/groups/:gid/channels', ({ user, params, body }) => {
     const g = group(params.gid, user);
+    if (!['owner', 'moderator'].includes(roleOf(g, user.id))) fail(403, 'Only owners and moderators can create channels');
+    if (g.channels.length >= 30) fail(409, 'Channel limit reached for this group');
     g.channels.push({ id: id(), name: text(body.name, 30, 'Channel name') }); db.save(); emit(g.members, { type: 'groups' }); return view(g);
   }],
   ['GET', '/groups/:gid/export', ({ user, params }) => { const g = group(params.gid, user); return { group: g.name, channels: g.channels.map(c => ({ name: c.name, messages: db.data.messages[c.id] || [] })) }; }],
@@ -162,4 +169,5 @@ service('chat', [
     return existing;
   }],
   ['POST', '/internal/emit', ({ body }) => { emit(body.userIds, body.event); return { ok: true }; }],
+  ['POST', '/internal/broadcast', ({ body }) => { broadcast(body.event); return { ok: true }; }],
 ]);
