@@ -85,6 +85,28 @@ async function main() {
   await req(b, `/agents/${agent.id}/logs`, 'DELETE');
   ok((await req(b, `/agents/${agent.id}/logs`)).logs.length === 0, 'member can delete own agent logs');
 
+  // === ZERO-API 6-PERSONA ROUTER AGENTS (@Tasky, @RollCall, @Wiki, @Shield, @Butler, @Pilot) ===
+  ok((await say(a, '@Tasky add push release notes')).text.includes('When should I remind you?'), 'Tasky asks for due time if missing');
+  ok((await say(a, '!task add push release notes @bala 5pm')).text.includes('✅ Saved #1: "push release notes" for @bala — due 5pm.'), 'Tasky saves task via !prefix');
+  ok((await say(b, '@Tasky done 1')).text.includes('✅ Completed #1'), 'Tasky completes task');
+  ok((await say(a, '@RollCall in')).text.includes('🟢 Checked in at'), 'RollCall logs check-in & streak');
+  ok((await say(a, '!attend out')).text.includes('🔴 Checked out at'), 'RollCall logs check-out & session duration');
+  ok((await say(b, '@Wiki What are the workspace rules?')).text.includes('Source: #rules'), 'Wiki answers from local FAQ with source channel');
+  ok((await say(b, '@Wiki quantum warp drive instructions')).text.includes('Tagging @Admin to help!'), 'Wiki never guesses when missing from local notes');
+  ok((await say(b, 'grab free-nitro right now')).text.includes('#mod-log'), 'Shield flags blacklisted words & logs to #mod-log');
+  ok((await say(b, '@Butler channel announcements')).text.includes('🔒 Only server Admins'), 'Butler refuses non-admin server changes');
+  ok((await say(a, '@Butler channel announcements')).text.includes('Created channel #announcements'), 'Butler creates channel for Admin');
+  ok((await say(b, '@Pilot status')).text.includes('🔒 Pilot strictly obeys the workspace owner'), 'Pilot refuses non-owner commands');
+  ok((await say(a, '@Pilot status')).text.includes('local_db: ok'), 'Pilot runs local owner workflow');
+  // Channel persona binding test: bind #announcements -> rollcall, then type "here" without @name or !prefix
+  const gRefreshed = (await req(a, '/chat/groups')).groups.find(x => x.id === g.id);
+  const annCh = gRefreshed.channels.find(c => c.name === 'announcements');
+  await req(a, `/agents/group/${g.id}/personas/bind`, 'POST', { channelId: annCh.id, personaKey: 'rollcall' });
+  await req(b, `/chat/channels/${annCh.id}/messages`, 'POST', { text: 'here' });
+  await wait(250);
+  const boundReply = (await req(b, `/chat/channels/${annCh.id}/messages`)).messages.at(-1);
+  ok(boundReply.author === 'RollCall' && boundReply.text.includes('🟢 Checked in'), 'channel persona binding routes without @name or !prefix');
+
   // === MONETIZATION: Server-side gating, Coupons, Razorpay Webhooks & Admin Overrides ===
   ok((await req(a, `/agents/group/${g.id}`, 'POST', { name: 'arch', catalogKey: 'agent_architect' })).http === 402, 'paid agent gated server-side (402)');
   const couponPrev = await req(a, '/billing/coupons/validate', 'POST', { code: 'FREE100', itemKey: 'agent_architect' });

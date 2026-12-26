@@ -322,9 +322,13 @@ export const ChatCallsView: React.FC = () => {
       <div className="space-y-1.5">
         <div className="flex flex-wrap gap-1.5">
           {[
+            '@Tasky add Ship sprint build 5pm',
+            '@RollCall in',
+            '@Wiki What are the workspace rules?',
+            '@Shield log',
+            '@Butler standup',
+            '@Pilot status',
             '/poll Sprint focus? | Bugs | Features | Docs',
-            '/standup Shipped ticket updates and tests',
-            '@helper tasks',
           ].map(cmd => (
             <button
               key={cmd}

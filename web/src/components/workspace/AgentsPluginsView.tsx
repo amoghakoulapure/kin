@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bot, Copy, Lock, Plug, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useKin } from '../../context/KinContext';
 import { api, CatalogItem } from '../../lib/kinApi';
+import { PersonaAgentsStudio } from './PersonaAgentsStudio';
 
 interface AgentsPluginsViewProps {
   catalog?: CatalogItem[];
@@ -41,8 +42,11 @@ export const AgentsPluginsView: React.FC<AgentsPluginsViewProps> = ({
 
   return (
     <div className="space-y-8">
-      {/* === AGENTS & SMALL MODELS (README.md + IMPROVE.md Phase 3) === */}
-      <section className="space-y-4">
+      {/* === 6 ZERO-API PERSONA ROUTER AGENTS (@Tasky, @RollCall, @Wiki, @Shield, @Butler, @Pilot) === */}
+      <PersonaAgentsStudio />
+
+      {/* === CUSTOM TEACHABLE AGENTS & SMALL MODELS (README.md + IMPROVE.md Phase 3) === */}
+      <section className="space-y-4 border-t border-[#E4E7EE] pt-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="flex items-center gap-2 text-xl font-bold text-[#17191E]">

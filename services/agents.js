@@ -3,7 +3,8 @@
 // Built-in mode matches them locally. Model mode sends them to a small model you host.
 // Includes Phase 3.5 privacy controls: users can view and delete what an agent logged about them.
 const { service, store, id, fail, call, text } = require('../lib/common');
-const db = store('agents', { agents: {} });
+const { PERSONA_DEFS, MASTER_PROMPT, ensureGroupState, routePersonaMessage } = require('./agent-personas');
+const db = store('agents', { agents: {}, personaState: {} });
 const MODEL_URL = process.env.MODEL_URL; // e.g. http://127.0.0.1:11434/v1 (set by the operator, never by users)
 
 const stop = new Set('a an the is are do does i we you to of in on for how what when can my our it and or'.split(' '));
@@ -117,23 +118,96 @@ service('agents', [
     const { a } = await mine(params.aid, user, true);
     return { jsonl: a.examples.map(e => JSON.stringify({ messages: [{ role: 'system', content: a.instructions }, { role: 'user', content: e.q }, { role: 'assistant', content: e.a }] })).join('\n') };
   }],
-  ['POST', '/on-message', async ({ user, body }) => {
-    const [, name, question = ''] = body.text.match(/^@(\w+)\s*([\s\S]*)/) || [];
-    const a = Object.values(db.data.agents).find(a => a.groupId === body.groupId && a.name === name?.toLowerCase());
-    if (!a) return {};
-    await group(a.groupId, user);
-    const q = question.trim();
-    let answer = tracker(a, q, user.name), answered = true;
-    if (answer === null) {
-      const ranked = best(q, a.examples);
-      if (a.mode === 'model' && MODEL_URL) answer = await askModel(a, q, ranked).catch(e => { console.error(e.message); return null; });
-      if (!answer) {
-        answered = ranked[0]?.score >= a.threshold;
-        answer = answered ? ranked[0].e.a : "I don't know that yet. The group owner can teach me.";
-      }
-      a.log.push({ id: id(), q: q.slice(0, 300), by: user.name, byId: user.id, answered, at: Date.now() }); a.log = a.log.slice(-500);
+  // === ZERO-API 6-PERSONA MULTI-AGENT ROUTER ENDPOINTS ===
+  ['GET', '/group/:gid/personas', async ({ user, params }) => {
+    await group(params.gid, user);
+    const st = ensureGroupState(db, params.gid);
+    return {
+      masterPrompt: MASTER_PROMPT,
+      defs: PERSONA_DEFS,
+      enabled: st.enabled,
+      channelBindings: st.channelBindings,
+      stats: {
+        openTasks: st.tasks.filter(t => !t.done).length,
+        checkedIn: Object.values(st.attendance).filter(a => a.status === 'in').length,
+        faqCount: st.faqs.length,
+        modLogCount: st.modLog.length,
+        pilotNotes: st.pilotNotes.length,
+      },
+      tasks: st.tasks.slice(-20),
+      attendance: Object.values(st.attendance),
+      faqs: st.faqs,
+      modLog: st.modLog.slice(-20),
+    };
+  }],
+  ['POST', '/group/:gid/personas/toggle', async ({ user, params, body }) => {
+    const g = await group(params.gid, user);
+    if (g.owner !== user.id) fail(403, 'Only the group owner can configure persona agents');
+    const st = ensureGroupState(db, params.gid);
+    if (body.all !== undefined) {
+      for (const d of PERSONA_DEFS) st.enabled[d.key] = !!body.all;
+    } else if (PERSONA_DEFS.some(d => d.key === body.key)) {
+      st.enabled[body.key] = body.enabled !== undefined ? !!body.enabled : !st.enabled[body.key];
+    } else {
+      fail(400, 'Unknown persona key');
     }
     db.save();
-    return { reply: { name: a.name, text: answer } };
+    return { ok: true, enabled: st.enabled };
+  }],
+  ['POST', '/group/:gid/personas/bind', async ({ user, params, body }) => {
+    const g = await group(params.gid, user);
+    if (g.owner !== user.id) fail(403, 'Only the group owner can bind channels to personas');
+    const cid = text(body.channelId, 40, 'Channel ID');
+    const st = ensureGroupState(db, params.gid);
+    if (!body.personaKey) {
+      delete st.channelBindings[cid];
+    } else if (PERSONA_DEFS.some(d => d.key === body.personaKey)) {
+      st.channelBindings[cid] = body.personaKey;
+    } else {
+      fail(400, 'Unknown persona key');
+    }
+    db.save();
+    return { ok: true, channelBindings: st.channelBindings };
+  }],
+
+  ['POST', '/on-message', async ({ user, body }) => {
+    const g = await group(body.groupId, user);
+    const [, name, question = ''] = body.text.match(/^@(\w+)\s*([\s\S]*)/) || [];
+    const customAgent = name
+      ? Object.values(db.data.agents).find(a => a.groupId === body.groupId && a.name === name.toLowerCase())
+      : null;
+
+    if (customAgent) {
+      const a = customAgent;
+      const q = question.trim();
+      let answer = tracker(a, q, user.name), answered = true;
+      if (answer === null) {
+        const ranked = best(q, a.examples);
+        if (a.mode === 'model' && MODEL_URL) answer = await askModel(a, q, ranked).catch(e => { console.error(e.message); return null; });
+        if (!answer) {
+          answered = ranked[0]?.score >= a.threshold;
+          answer = answered ? ranked[0].e.a : "I don't know that yet. The group owner can teach me.";
+        }
+        a.log.push({ id: id(), q: q.slice(0, 300), by: user.name, byId: user.id, answered, at: Date.now() }); a.log = a.log.slice(-500);
+      }
+      db.save();
+      return { reply: { name: a.name, text: answer } };
+    }
+
+    // Route to the 6 self-contained Zero-API Persona Agents (@Tasky, @RollCall, @Wiki, @Shield, @Butler, @Pilot)
+    const personaReply = await routePersonaMessage({
+      db,
+      group: g,
+      channelId: body.channelId,
+      channelName: body.channelName || 'general',
+      user,
+      text: body.text,
+      callService: call,
+      postBot: (cid, botName, botText) => {
+        call('chat', '/internal/post', { method: 'POST', body: { groupId: g.id, channelId: cid, name: botName, text: botText } }).catch(() => {});
+      },
+    });
+    if (personaReply) return { reply: personaReply };
+    return {};
   }],
 ]);

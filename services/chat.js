@@ -40,14 +40,22 @@ function post(g, channelId, authorId, author, body, bot = false) {
   emit(g.members, { type: 'message', groupId: g.id, channelId, message: m });
   return m;
 }
-// Agents and plugins only see messages addressed to them. Bot messages never trigger bots.
+// Slash commands go to plugins; mentions, !prefixes, bound-channel messages & Shield hygiene go to agents. Bot messages never trigger bots.
 async function dispatch(g, channelId, user, body) {
-  const target = body.startsWith('/') ? 'plugins' : /^@\w+/.test(body) ? 'agents' : null;
-  if (!target) return;
+  const target = body.startsWith('/') ? 'plugins' : 'agents';
+  const ch = g.channels.find(c => c.id === channelId);
   try {
-    const { reply } = await call(target, '/on-message', { method: 'POST', body: { groupId: g.id, channelId, text: body }, user });
+    const { reply } = await call(target, '/on-message', {
+      method: 'POST',
+      body: { groupId: g.id, channelId, channelName: ch?.name || 'general', text: body },
+      user,
+    });
     if (reply) post(g, channelId, 'bot', reply.name, String(reply.text).slice(0, 2000), true);
-  } catch (e) { post(g, channelId, 'bot', 'system', `${target} is unavailable: ${e.message}`, true); }
+  } catch (e) {
+    if (body.startsWith('/') || /^[@!]/.test(body)) {
+      post(g, channelId, 'bot', 'system', `${target} is unavailable: ${e.message}`, true);
+    }
+  }
 }
 
 service('chat', [
@@ -134,6 +142,24 @@ service('chat', [
     const members = Array.isArray(body.members) ? [...new Set(body.members)] : [];
     if (members.length < 2) fail(400, 'Pod needs at least 2 members');
     return view(create(text(body.name || 'Pod', 40, 'Pod name'), 'pod', members, members[0]));
+  }],
+  ['POST', '/internal/post', ({ body }) => {
+    const g = Object.hasOwn(db.data.groups, body.groupId) ? db.data.groups[body.groupId] : null;
+    if (!g) fail(404, 'Group not found');
+    return post(g, body.channelId, 'bot', text(body.name || 'Tasky', 30, 'Bot name'), text(body.text, 2000, 'Text'), true);
+  }],
+  ['POST', '/internal/channel-create', ({ body }) => {
+    const g = Object.hasOwn(db.data.groups, body.groupId) ? db.data.groups[body.groupId] : null;
+    if (!g) fail(404, 'Group not found');
+    const name = text(body.name, 30, 'Channel name').toLowerCase();
+    let existing = g.channels.find(c => c.name === name);
+    if (!existing) {
+      existing = { id: id(), name };
+      g.channels.push(existing);
+      db.save();
+      emit(g.members, { type: 'groups' });
+    }
+    return existing;
   }],
   ['POST', '/internal/emit', ({ body }) => { emit(body.userIds, body.event); return { ok: true }; }],
 ]);
