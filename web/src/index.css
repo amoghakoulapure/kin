@@ -1,18 +1,17 @@
 @import "tailwindcss";
 
 @theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-display: "Cormorant Garamond", Georgia, serif;
   --font-serif: "Newsreader", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-linen: #EAE4D7;
-  --color-linen-shadow: #CFC6B4;
-  --color-bookcloth: #262B26;
-  --color-gold: #C5A059;
-  --color-ribbon: #F5EFE2;
-  --color-paper: #FAF6EE;
-  --color-ink: #231F1D;
-  --color-sienna: #8C5A3C;
+  --color-kin-ink: #17191E;
+  --color-kin-accent: #5267FF;
+  --color-kin-accent-soft: #8290FF;
+  --color-kin-surface: #F6F7FA;
+  --color-kin-card: #FFFFFF;
+  --color-kin-border: #E4E7EE;
 }
 
 @layer base {
@@ -23,15 +22,114 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    overflow: hidden;
-    background-color: #EAE4D7;
-    color: #231F1D;
-    font-family: var(--font-serif);
-    font-weight: 300;
+    background-color: #F6F7FA;
+    color: #17191E;
+    font-family: var(--font-sans);
   }
 }
 
-/* Fine-press editorial typography rules */
+/* Primary Kin Project Management & Sprint Plan UI primitives */
+.kin-card {
+  background: #FFFFFF;
+  border: 1px solid #E4E7EE;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(23, 25, 30, 0.04);
+}
+
+.kin-input {
+  width: 100%;
+  background: #FFFFFF;
+  border: 1px solid #D5DAE5;
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 13.5px;
+  color: #17191E;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.kin-input:focus {
+  border-color: #5267FF;
+  box-shadow: 0 0 0 3px rgba(82, 103, 255, 0.14);
+}
+
+.kin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid #17191E;
+  background: #17191E;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.kin-btn:hover {
+  background: #2A2E38;
+}
+.kin-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.kin-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #5267FF;
+  background: #5267FF;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.kin-btn-primary:hover {
+  background: #4055EE;
+}
+.kin-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.kin-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid #D5DAE5;
+  background: #FFFFFF;
+  color: #17191E;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.kin-btn-ghost:hover {
+  background: #F1F3F8;
+  border-color: #BFC6D6;
+}
+
+.kin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Optional 3D Folio Mode editorial typography classes (preserved for Folio view) */
 .folio-heading {
   font-family: var(--font-display);
   font-style: italic;
@@ -41,7 +139,6 @@
   letter-spacing: -0.01em;
   color: #231F1D;
 }
-
 .folio-body {
   font-family: var(--font-serif);
   font-weight: 300;
@@ -50,7 +147,6 @@
   max-width: 38ch;
   color: #231F1D;
 }
-
 .folio-dropcap::first-letter {
   font-family: var(--font-display);
   font-weight: 600;
@@ -61,31 +157,16 @@
   padding-right: 0.45rem;
   padding-top: 0.18rem;
 }
-
 .folio-number {
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.15em;
   opacity: 0.55;
 }
-
-/* Archival editorial scrollbar inside interactive pages */
 .folio-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(140, 90, 60, 0.35) transparent;
+  scrollbar-color: rgba(82, 103, 255, 0.25) transparent;
 }
-.folio-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-.folio-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.folio-scroll::-webkit-scrollbar-thumb {
-  background: rgba(140, 90, 60, 0.32);
-  border-radius: 9999px;
-}
-
-/* Tactile fine-press form inputs inside the book */
 .folio-input {
   width: 100%;
   background: rgba(250, 246, 238, 0.78);
@@ -96,13 +177,7 @@
   font-size: 13px;
   color: #231F1D;
   outline: none;
-  transition: border-color 150ms ease, background-color 150ms ease;
 }
-.folio-input:focus {
-  border-color: #8C5A3C;
-  background: #FAF6EE;
-}
-
 .folio-btn {
   display: inline-flex;
   align-items: center;
@@ -118,16 +193,7 @@
   letter-spacing: 0.08em;
   text-transform: uppercase;
   cursor: pointer;
-  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
 }
-.folio-btn:hover {
-  background: #3B3430;
-}
-.folio-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .folio-btn-ghost {
   display: inline-flex;
   align-items: center;
@@ -143,13 +209,7 @@
   letter-spacing: 0.08em;
   text-transform: uppercase;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
 }
-.folio-btn-ghost:hover {
-  border-color: #8C5A3C;
-  background: rgba(140, 90, 60, 0.08);
-}
-
 .folio-card {
   border: 1px solid rgba(35, 31, 29, 0.14);
   background: rgba(255, 252, 245, 0.65);
