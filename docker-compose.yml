@@ -1,0 +1,82 @@
+# Copy .env.example to .env, fill both secrets, then: docker compose up --build
+x-service: &service
+  build: .
+  restart: unless-stopped
+  environment: &env
+    INTERNAL_SECRET: ${INTERNAL_SECRET:?set in .env}
+    TOKEN_SECRET: ${TOKEN_SECRET:?set in .env}
+    AUTH_URL: http://auth:4001
+    SOCIAL_URL: http://social:4002
+    CHAT_URL: http://chat:4003
+    CALLS_URL: http://calls:4004
+    AGENTS_URL: http://agents:4005
+    PLUGINS_URL: http://plugins:4006
+    WORK_URL: http://work:4007
+    SIM_URL: http://sim:4008
+    DOSSIER_URL: http://dossier:4009
+    SAMPLE_PLUGIN_URL: http://sample-plugin:4100
+    PLUGIN_ALLOWED_HOSTS: sample-plugin:4100
+    MODEL_URL: ${MODEL_URL:-}
+    MODEL_KEY: ${MODEL_KEY:-}
+    DATABASE_URL: ${DATABASE_URL:-}
+    TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+    TURN_URLS: ${TURN_URLS:-}
+    TURN_SECRET: ${TURN_SECRET:-}
+services:
+  auth:
+    <<: *service
+    command: node services/auth.js
+    volumes: ["auth-data:/data"]
+  social:
+    <<: *service
+    command: node services/social.js
+    volumes: ["social-data:/data"]
+  chat:
+    <<: *service
+    command: node services/chat.js
+    volumes: ["chat-data:/data"]
+  calls:
+    <<: *service
+    command: node services/calls.js
+    volumes: ["calls-data:/data"]
+  agents:
+    <<: *service
+    command: node services/agents.js
+    volumes: ["agents-data:/data"]
+  plugins:
+    <<: *service
+    command: node services/plugins.js
+    volumes: ["plugins-data:/data"]
+  work:
+    <<: *service
+    command: node services/work.js
+    volumes: ["work-data:/data"]
+  sim:
+    <<: *service
+    command: node services/sim.js
+    volumes: ["sim-data:/data"]
+  dossier:
+    <<: *service
+    command: node services/dossier.js
+    volumes: ["dossier-data:/data"]
+  sample-plugin:
+    <<: *service
+    command: node services/sample-plugin.js
+    volumes: ["sample-plugin-data:/data"]
+  gateway:
+    <<: *service
+    command: node services/gateway.js
+    volumes: ["gateway-data:/data"]
+    ports: ["127.0.0.1:8080:8080"]
+volumes:
+  auth-data:
+  social-data:
+  chat-data:
+  calls-data:
+  agents-data:
+  plugins-data:
+  work-data:
+  sim-data:
+  dossier-data:
+  sample-plugin-data:
+  gateway-data:

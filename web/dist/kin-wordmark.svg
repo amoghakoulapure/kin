@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 100" role="img" aria-label="KIN">
+  <g transform="translate(0 0) scale(.833333)">
+    <path fill="#17191e" d="M18 18h24v34l34-34h32L63 60l45 42H75L42 69v33H18z"/>
+    <path fill="#5267ff" d="M42 52l12-12v17L42 69z"/>
+  </g>
+  <g fill="#17191e">
+    <path d="M115 24h16v52h-16z"/>
+    <path d="M148 24h16l28 32V24h16v52h-16l-28-32v32h-16z"/>
+  </g>
+</svg>
